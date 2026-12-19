@@ -66,6 +66,7 @@ function toPublicCase(c: StoredCase): Case {
   if (c.holdId !== undefined) out.holdId = c.holdId;
   if (c.expiresAt !== undefined) out.expiresAt = c.expiresAt;
   if (c.followUpAt !== undefined) out.followUpAt = c.followUpAt;
+  if (c.requestedAt !== undefined) out.requestedAt = c.requestedAt;
   return out;
 }
 
@@ -343,6 +344,7 @@ export function createApiRouter(deps: {
           to: e.to,
         };
         if (e.reasonCode) ev.reasonCode = e.reasonCode;
+        if (e.shelterId) ev.shelterId = e.shelterId;
         return ev;
       });
       res.json({ items, nextCursor: page.nextCursor });

@@ -1,7 +1,15 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import type { Case, DeclineReasonCode, RevokeReasonCode, Site } from '@raahi/contracts';
 import { api, ApiClientError, newIdempotencyKey } from '../api/client.ts';
-import { formatAge, formatIstTime, statusBadgeMeta } from '../utils/format.ts';
+import {
+  formatAge,
+  formatCountdown,
+  formatDurationMinutes,
+  formatGroupBreakdown,
+  formatGroupTitle,
+  formatIstTime,
+  statusBadgeMeta,
+} from '../utils/format.ts';
 
 export function OperatorPage({
   offline,
@@ -19,9 +27,10 @@ export function OperatorPage({
   const [refreshChecked, setRefreshChecked] = useState<boolean>(false);
 
   const [acceptChecked, setAcceptChecked] = useState<Record<string, boolean>>({});
-  const [declineReason, setDeclineReason] = useState<Record<string, DeclineReasonCode>>({});
-  const [revokeReason, setRevokeReason] = useState<Record<string, RevokeReasonCode>>({});
+  const [declineReason, setDeclineReason] = useState<Record<string, DeclineReasonCode | ''>>({});
+  const [revokeReason, setRevokeReason] = useState<Record<string, RevokeReasonCode | ''>>({});
 
+  const [nowMs, setNowMs] = useState(() => Date.now());
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -48,10 +57,12 @@ export function OperatorPage({
     const timer = setInterval(() => {
       if (document.visibilityState === 'visible') load();
     }, 5000);
+    const tick = setInterval(() => setNowMs(Date.now()), 1000);
     const onFocus = () => load();
     window.addEventListener('focus', onFocus);
     return () => {
       clearInterval(timer);
+      clearInterval(tick);
       window.removeEventListener('focus', onFocus);
     };
   }, [load]);
@@ -59,6 +70,18 @@ export function OperatorPage({
   async function handleRefreshSite(e: FormEvent) {
     e.preventDefault();
     if (!site || !refreshChecked) return;
+    const nextOccupied = Number.parseInt(occupiedInput, 10);
+    if (
+      !Number.isInteger(nextOccupied) ||
+      nextOccupied < 0 ||
+      nextOccupied + site.reserved > site.capacity
+    ) {
+      setError(
+        `Invalid headcount: occupied (${occupiedInput}) + reserved (${site.reserved}) cannot exceed capacity (${site.capacity}).`
+      );
+      return;
+    }
+
     const key = newIdempotencyKey();
     setBusyKey(key);
     setError(null);
@@ -68,14 +91,17 @@ export function OperatorPage({
         site.id,
         {
           siteVersion: site.version,
-          occupied: Number.parseInt(occupiedInput, 10),
+          occupied: nextOccupied,
           accepting: acceptingInput,
           checked: true,
         },
         key
       );
       setRefreshChecked(false);
-      setNotice('Shelter headcount and intake status updated.');
+      const nextFree = site.capacity - nextOccupied - site.reserved;
+      setNotice(
+        `Headcount updated: ${nextOccupied} occupied, ${site.reserved} reserved, ${nextFree} free.`
+      );
       onAnnounce('Shelter counts updated.');
       await load();
     } catch (err) {
@@ -123,19 +149,28 @@ export function OperatorPage({
   }
 
   const freeSpaces = Math.max(0, site.capacity - site.occupied - site.reserved);
+  const occPct = site.capacity > 0 ? (site.occupied / site.capacity) * 100 : 0;
+  const resPct = site.capacity > 0 ? (site.reserved / site.capacity) * 100 : 0;
+  const freePct = site.capacity > 0 ? (freeSpaces / site.capacity) * 100 : 0;
+
   const pending = cases.filter((c) => c.status === 'PENDING');
-  const activeHolds = cases.filter((c) => c.status === 'HELD' || c.status === 'EN_ROUTE');
-  const nowMs = Date.now();
+  const enRoute = cases.filter((c) => c.status === 'EN_ROUTE');
+  const held = cases.filter((c) => c.status === 'HELD');
+  const activeHolds = [...enRoute, ...held];
 
   return (
     <div className="stack-md">
-      <section className="panel stack-md">
+      {/* Compact Top Summary & Segmented Capacity Bar */}
+      <section className="panel stack-sm">
         <div className="row-between">
           <div>
-            <h1 style={{ margin: 0, fontSize: '1.375rem' }}>{site.label}</h1>
-            <p className="muted" style={{ marginTop: 4 }}>
-              Capacity {site.capacity} · Last verified {formatAge(site.reportedAt, nowMs)} (
-              {formatIstTime(site.reportedAt)} IST)
+            <h1 className="page-title">
+              {site.label} · Shelter {site.id}
+            </h1>
+            <p className="muted tabular" style={{ margin: '4px 0 0' }}>
+              Last verified {formatAge(site.reportedAt, nowMs)} ({formatIstTime(site.reportedAt)}{' '}
+              IST) · {site.family ? 'Accepts families' : 'Adults only'} ·{' '}
+              {site.stepFree ? 'Step-free' : 'Stairs'}
             </p>
           </div>
           <span className={site.accepting ? 'badge badge-teal' : 'badge badge-red'}>
@@ -143,37 +178,288 @@ export function OperatorPage({
           </span>
         </div>
 
-        <div className="kpi-grid">
-          <div className="kpi-card">
-            <div className="kpi-value tabular">{site.occupied}</div>
-            <div className="kpi-label">Occupied</div>
-          </div>
-          <div className="kpi-card">
-            <div className="kpi-value tabular">{site.reserved}</div>
-            <div className="kpi-label">Reserved</div>
-          </div>
-          <div className="kpi-card">
-            <div className="kpi-value tabular">{freeSpaces}</div>
-            <div className="kpi-label">Available</div>
-          </div>
+        <div
+          className="capacity-bar"
+          role="img"
+          aria-label={`Capacity ${site.capacity}: ${site.occupied} occupied, ${site.reserved} reserved, ${freeSpaces} free`}
+        >
+          <div className="cap-occ" style={{ width: `${occPct}%` }} />
+          <div className="cap-res" style={{ width: `${resPct}%` }} />
+          <div className="cap-free" style={{ width: `${freePct}%` }} />
         </div>
 
-        {error && (
-          <div className="banner banner-red" role="alert">
-            {error}
-          </div>
-        )}
-        {notice && (
-          <div className="banner banner-teal" role="status">
-            {notice}
-          </div>
-        )}
+        <div className="row-between tabular" style={{ fontSize: '0.875rem', fontWeight: 600 }}>
+          <span>Occupied: {site.occupied}</span>
+          <span style={{ color: 'var(--amber)' }}>Reserved: {site.reserved}</span>
+          <span style={{ color: 'var(--teal)' }}>Free: {freeSpaces}</span>
+          <span className="muted">Total capacity: {site.capacity}</span>
+        </div>
+      </section>
 
-        <form onSubmit={handleRefreshSite} className="stack-sm">
-          <h2 style={{ margin: 0, fontSize: '1.125rem' }}>Update headcount & status</h2>
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+      {error && (
+        <div className="banner banner-red" role="alert">
+          {error}
+        </div>
+      )}
+      {notice && (
+        <div className="banner banner-teal" role="status">
+          {notice}
+        </div>
+      )}
+
+      <div className="operator-grid">
+        {/* Left Column: Actionable Requests & Holds ABOVE Maintenance */}
+        <div className="stack-md">
+          <section className="panel stack-md">
+            <div className="row-between">
+              <h2 className="section-title">Incoming requests ({pending.length})</h2>
+              <span className="meta-sm">Confirm or decline with current headcount</span>
+            </div>
+
+            {pending.length === 0 && (
+              <div className="panel-subtle">
+                <span className="muted">No pending requests for {site.label}.</span>
+              </div>
+            )}
+
+            {pending.map((c) => {
+              const total = c.adults + c.children;
+              const isChecked = Boolean(acceptChecked[c.id]);
+              const reason = declineReason[c.id] ?? '';
+              const enoughSpace = freeSpaces >= total;
+              return (
+                <div
+                  key={c.id}
+                  className="panel-subtle stack-sm"
+                  style={{ borderColor: 'var(--amber-border)', background: 'var(--bg-panel)' }}
+                >
+                  <div className="row-between">
+                    <div>
+                      <strong>{formatGroupTitle(c)}</strong>{' '}
+                      <span className="meta-sm tabular">Ref {c.id}</span>
+                    </div>
+                    <span className="badge badge-amber tabular">
+                      Waiting {formatDurationMinutes(c.requestedAt ?? c.updatedAt, nowMs)}
+                    </span>
+                  </div>
+                  <div className="muted tabular">
+                    {formatGroupBreakdown(c)} · {c.stepFree ? 'Step-free required' : 'Standard access OK'}
+                  </div>
+
+                  <label className="checkbox-row">
+                    <input
+                      type="checkbox"
+                      checked={isChecked}
+                      onChange={(e) =>
+                        setAcceptChecked((prev) => ({ ...prev, [c.id]: e.target.checked }))
+                      }
+                    />
+                    <span>
+                      Current headcount checked: <strong>{freeSpaces} free spaces</strong> available
+                      {!enoughSpace ? ` (need ${total})` : ''}
+                    </span>
+                  </label>
+
+                  <div className="row-between">
+                    <button
+                      type="button"
+                      className="btn btn-primary"
+                      disabled={
+                        offline || Boolean(busyKey) || !isChecked || !site.accepting || !enoughSpace
+                      }
+                      onClick={() =>
+                        runCaseAction(
+                          `Confirmed ${total} spaces for 15 min for ${c.id}.`,
+                          async (key) => {
+                            await api.acceptCase(
+                              c.id,
+                              { caseVersion: c.version, siteVersion: site.version, checked: true },
+                              key
+                            );
+                          }
+                        )
+                      }
+                    >
+                      Confirm {total} {total === 1 ? 'space' : 'spaces'} for 15 min
+                    </button>
+
+                    <div className="row-gap">
+                      <select
+                        aria-label={`Decline reason for ${c.id}`}
+                        className="select"
+                        style={{ width: 'auto' }}
+                        value={reason}
+                        onChange={(e) =>
+                          setDeclineReason((prev) => ({
+                            ...prev,
+                            [c.id]: e.target.value as DeclineReasonCode | '',
+                          }))
+                        }
+                      >
+                        <option value="">Decline reason...</option>
+                        <option value="FULL">Not enough space (reopens case)</option>
+                        <option value="INCOMPATIBLE">Cannot meet needs (reopens case)</option>
+                        <option value="PAUSED">Intake paused (reopens case)</option>
+                      </select>
+                      <button
+                        type="button"
+                        className="btn btn-secondary"
+                        disabled={offline || Boolean(busyKey) || !reason}
+                        onClick={() =>
+                          runCaseAction(`Declined request ${c.id}.`, async (key) => {
+                            await api.declineCase(
+                              c.id,
+                              { caseVersion: c.version, reasonCode: reason as DeclineReasonCode },
+                              key
+                            );
+                          })
+                        }
+                      >
+                        Decline
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </section>
+
+          <section className="panel stack-md">
+            <div className="row-between">
+              <h2 className="section-title">
+                Active holds & expected arrivals ({activeHolds.length})
+              </h2>
+              <span className="meta-sm">Arrival enabled only after departure</span>
+            </div>
+
+            {activeHolds.length === 0 && (
+              <div className="panel-subtle">
+                <span className="muted">No active holds or expected arrivals.</span>
+              </div>
+            )}
+
+            {activeHolds.map((c) => {
+              const meta = statusBadgeMeta(c.status);
+              const total = c.adults + c.children;
+              const rReason = revokeReason[c.id] ?? '';
+              return (
+                <div
+                  key={c.id}
+                  className="panel-subtle stack-sm"
+                  style={{ borderColor: 'var(--teal)', background: 'var(--bg-panel)' }}
+                >
+                  <div className="row-between">
+                    <div>
+                      <strong>{formatGroupTitle(c)}</strong>{' '}
+                      <span className="meta-sm tabular">Hold {c.holdId}</span>
+                    </div>
+                    <span className={meta.cls}>
+                      <span aria-hidden="true">{meta.icon}</span>
+                      <span>{meta.label}</span>
+                    </span>
+                  </div>
+
+                  <div className="muted tabular">
+                    {formatGroupBreakdown(c)} ·{' '}
+                    {c.status === 'HELD'
+                      ? `Expires in ${formatCountdown(c.expiresAt, nowMs)} (${formatIstTime(c.expiresAt)} IST)`
+                      : 'In transit — confirm arrival when all group members reach shelter'}
+                  </div>
+
+                  <div className="row-between">
+                    <button
+                      type="button"
+                      className="btn btn-primary"
+                      disabled={
+                        offline || Boolean(busyKey) || c.status !== 'EN_ROUTE' || !c.holdId
+                      }
+                      onClick={() =>
+                        runCaseAction(
+                          `Arrival confirmed for ${c.id}. ${total} spaces moved from reserved to occupied.`,
+                          async (key) => {
+                            await api.admitCase(
+                              c.id,
+                              {
+                                caseVersion: c.version,
+                                holdId: c.holdId!,
+                                arrivalConfirmed: true,
+                              },
+                              key
+                            );
+                          }
+                        )
+                      }
+                    >
+                      Confirm arrival ({total})
+                    </button>
+
+                    <div className="row-gap">
+                      <select
+                        aria-label={`Revoke reason for ${c.id}`}
+                        className="select"
+                        style={{ width: 'auto' }}
+                        value={rReason}
+                        onChange={(e) =>
+                          setRevokeReason((prev) => ({
+                            ...prev,
+                            [c.id]: e.target.value as RevokeReasonCode | '',
+                          }))
+                        }
+                      >
+                        <option value="">Withdraw reason...</option>
+                        <option value="FACILITY_ISSUE">
+                          Facility issue (releases {total} & pauses intake)
+                        </option>
+                        <option value="CAPACITY_LOSS">
+                          Capacity loss (releases {total} & pauses intake)
+                        </option>
+                      </select>
+                      <button
+                        type="button"
+                        className="btn btn-danger-outline"
+                        disabled={offline || Boolean(busyKey) || !c.holdId || !rReason}
+                        onClick={() =>
+                          runCaseAction(
+                            `Withdrew confirmation ${c.holdId}; ${total} spaces released and ${site.label} paused.`,
+                            async (key) => {
+                              await api.revokeCase(
+                                c.id,
+                                {
+                                  caseVersion: c.version,
+                                  holdId: c.holdId!,
+                                  reasonCode: rReason as RevokeReasonCode,
+                                },
+                                key
+                              );
+                            }
+                          )
+                        }
+                      >
+                        Withdraw confirmation
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </section>
+        </div>
+
+        {/* Right Column: Secondary Maintenance (Headcount & Intake Status) */}
+        <aside className="panel stack-md">
+          <div>
+            <h2 className="section-title">Update headcount & intake</h2>
+            <p className="meta-sm" style={{ margin: '4px 0 0' }}>
+              Keep physical occupied beds accurate. Reserved holds ({site.reserved}) cannot be
+              overwritten.
+            </p>
+          </div>
+
+          <form onSubmit={handleRefreshSite} className="stack-sm">
             <div className="field">
-              <label htmlFor="occupied-input">Occupied beds</label>
+              <label htmlFor="occupied-input">
+                Occupied beds (0 – {site.capacity - site.reserved})
+              </label>
               <input
                 id="occupied-input"
                 type="number"
@@ -184,26 +470,25 @@ export function OperatorPage({
                 onChange={(e) => setOccupiedInput(e.target.value)}
               />
             </div>
-            <div className="field" style={{ justifyContent: 'flex-end' }}>
-              <label className="checkbox-row">
-                <input
-                  type="checkbox"
-                  checked={acceptingInput}
-                  onChange={(e) => setAcceptingInput(e.target.checked)}
-                />
-                <span>Accepting new holds</span>
-              </label>
-            </div>
-          </div>
-          <label className="checkbox-row">
-            <input
-              type="checkbox"
-              checked={refreshChecked}
-              onChange={(e) => setRefreshChecked(e.target.checked)}
-            />
-            <span>I verified current physical headcount at {site.label}</span>
-          </label>
-          <div>
+
+            <label className="checkbox-row">
+              <input
+                type="checkbox"
+                checked={acceptingInput}
+                onChange={(e) => setAcceptingInput(e.target.checked)}
+              />
+              <span>Accepting new shelter requests</span>
+            </label>
+
+            <label className="checkbox-row">
+              <input
+                type="checkbox"
+                checked={refreshChecked}
+                onChange={(e) => setRefreshChecked(e.target.checked)}
+              />
+              <span>I verified current physical headcount at {site.label}</span>
+            </label>
+
             <button
               type="submit"
               className="btn btn-secondary"
@@ -211,198 +496,9 @@ export function OperatorPage({
             >
               Save headcount
             </button>
-          </div>
-        </form>
-      </section>
-
-      <section className="panel stack-md">
-        <h2 style={{ margin: 0, fontSize: '1.125rem' }}>Pending requests ({pending.length})</h2>
-        {pending.length === 0 && <p className="muted">No pending requests for this shelter.</p>}
-        {pending.map((c) => {
-          const total = c.adults + c.children;
-          const isChecked = Boolean(acceptChecked[c.id]);
-          const reason = declineReason[c.id] ?? 'FULL';
-          return (
-            <div
-              key={c.id}
-              style={{
-                border: '1px solid var(--border)',
-                borderRadius: 8,
-                padding: 14,
-              }}
-              className="stack-sm"
-            >
-              <div className="row-between">
-                <strong className="tabular">
-                  {c.id} · {total} people ({c.adults}A, {c.children}C)
-                  {c.stepFree ? ' · Step-free required' : ''}
-                </strong>
-                <span className="muted">Requested {formatAge(c.updatedAt, nowMs)}</span>
-              </div>
-              <label className="checkbox-row">
-                <input
-                  type="checkbox"
-                  checked={isChecked}
-                  onChange={(e) =>
-                    setAcceptChecked((prev) => ({ ...prev, [c.id]: e.target.checked }))
-                  }
-                />
-                <span>Current headcount checked: {freeSpaces} free spaces available</span>
-              </label>
-              <div className="row-between">
-                <button
-                  type="button"
-                  className="btn btn-primary"
-                  disabled={offline || Boolean(busyKey) || !isChecked || !site.accepting}
-                  onClick={() =>
-                    runCaseAction(`Confirmed ${total} spaces for 15 min for ${c.id}.`, async (key) => {
-                      await api.acceptCase(
-                        c.id,
-                        { caseVersion: c.version, siteVersion: site.version, checked: true },
-                        key
-                      );
-                    })
-                  }
-                >
-                  Confirm {total} spaces for 15 min
-                </button>
-                <div className="row-gap">
-                  <select
-                    aria-label={`Decline reason for ${c.id}`}
-                    className="select"
-                    style={{ width: 'auto' }}
-                    value={reason}
-                    onChange={(e) =>
-                      setDeclineReason((prev) => ({
-                        ...prev,
-                        [c.id]: e.target.value as DeclineReasonCode,
-                      }))
-                    }
-                  >
-                    <option value="FULL">Full</option>
-                    <option value="INCOMPATIBLE">Incompatible</option>
-                    <option value="PAUSED">Paused</option>
-                  </select>
-                  <button
-                    type="button"
-                    className="btn btn-secondary"
-                    disabled={offline || Boolean(busyKey)}
-                    onClick={() =>
-                      runCaseAction(`Declined request ${c.id}.`, async (key) => {
-                        await api.declineCase(
-                          c.id,
-                          { caseVersion: c.version, reasonCode: reason },
-                          key
-                        );
-                      })
-                    }
-                  >
-                    Decline
-                  </button>
-                </div>
-              </div>
-            </div>
-          );
-        })}
-      </section>
-
-      <section className="panel stack-md">
-        <h2 style={{ margin: 0, fontSize: '1.125rem' }}>
-          Active holds & arrivals ({activeHolds.length})
-        </h2>
-        {activeHolds.length === 0 && <p className="muted">No active holds at this shelter.</p>}
-        {activeHolds.map((c) => {
-          const meta = statusBadgeMeta(c.status);
-          const total = c.adults + c.children;
-          const rReason = revokeReason[c.id] ?? 'FACILITY_ISSUE';
-          return (
-            <div
-              key={c.id}
-              style={{
-                border: '1px solid var(--border)',
-                borderRadius: 8,
-                padding: 14,
-              }}
-              className="stack-sm"
-            >
-              <div className="row-between">
-                <strong className="tabular">
-                  {c.id} · {total} people · Hold {c.holdId}
-                </strong>
-                <span className={meta.cls}>
-                  <span>{meta.icon}</span>
-                  <span>{meta.label}</span>
-                </span>
-              </div>
-              <div className="row-between">
-                <button
-                  type="button"
-                  className="btn btn-primary"
-                  disabled={offline || Boolean(busyKey) || c.status !== 'EN_ROUTE' || !c.holdId}
-                  onClick={() =>
-                    runCaseAction(
-                      `Arrival confirmed for ${c.id}. Occupied updated.`,
-                      async (key) => {
-                        await api.admitCase(
-                          c.id,
-                          {
-                            caseVersion: c.version,
-                            holdId: c.holdId!,
-                            arrivalConfirmed: true,
-                          },
-                          key
-                        );
-                      }
-                    )
-                  }
-                >
-                  Confirm arrival
-                </button>
-                <div className="row-gap">
-                  <select
-                    aria-label={`Revoke reason for ${c.id}`}
-                    className="select"
-                    style={{ width: 'auto' }}
-                    value={rReason}
-                    onChange={(e) =>
-                      setRevokeReason((prev) => ({
-                        ...prev,
-                        [c.id]: e.target.value as RevokeReasonCode,
-                      }))
-                    }
-                  >
-                    <option value="FACILITY_ISSUE">Facility issue (pauses intake)</option>
-                    <option value="CAPACITY_LOSS">Capacity loss (pauses intake)</option>
-                  </select>
-                  <button
-                    type="button"
-                    className="btn btn-danger"
-                    disabled={offline || Boolean(busyKey) || !c.holdId}
-                    onClick={() =>
-                      runCaseAction(
-                        `Revoked hold ${c.holdId} and paused ${site.label}.`,
-                        async (key) => {
-                          await api.revokeCase(
-                            c.id,
-                            {
-                              caseVersion: c.version,
-                              holdId: c.holdId!,
-                              reasonCode: rReason,
-                            },
-                            key
-                          );
-                        }
-                      )
-                    }
-                  >
-                    Revoke hold
-                  </button>
-                </div>
-              </div>
-            </div>
-          );
-        })}
-      </section>
+          </form>
+        </aside>
+      </div>
     </div>
   );
 }

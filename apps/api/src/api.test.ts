@@ -318,3 +318,47 @@ test('API T06 & T15: expiry worker releases once and blocks late departure', asy
     await srv.close();
   }
 });
+
+test('API 100-contender race: 100 competing PENDING cases for D yield 1 hold and 99 conflicts', async () => {
+  const srv = await startTestServer();
+  try {
+    const vol = makeClient(srv.baseUrl);
+    const coord = makeClient(srv.baseUrl);
+    const opD = makeClient(srv.baseUrl);
+    await vol.login('volunteer', 'demo-volunteer-2026');
+    await coord.login('coordinator', 'demo-coordinator-2026');
+    await opD.login('operator_d', 'demo-operator-d-2026');
+
+    const intake = { zone: 'KASHMERE_GATE', adults: 1, children: 2, stepFree: false, consent: true };
+    const caseIds: string[] = [];
+    for (let i = 0; i < 100; i += 1) {
+      const c = await vol.req('POST', '/api/v1/cases', intake, `k100-c-${i}`);
+      const id = c.body.id as string;
+      await coord.req('POST', `/api/v1/cases/${id}/request`, { caseVersion: 1, siteId: 'D' }, `k100-r-${i}`);
+      caseIds.push(id);
+    }
+
+    const results = await Promise.all(
+      caseIds.map((id, i) =>
+        opD.req(
+          'POST',
+          `/api/v1/cases/${id}/accept`,
+          { caseVersion: 2, siteVersion: 1, checked: true },
+          `k100-a-${i}`
+        )
+      )
+    );
+
+    const successes = results.filter((r) => r.status === 200);
+    const conflicts = results.filter((r) => r.status === 409);
+    assert.equal(successes.length, 1);
+    assert.equal(conflicts.length, 99);
+
+    const sitesRes = await opD.req('GET', '/api/v1/sites');
+    const siteD = (sitesRes.body.items as Array<{ reserved: number; occupied: number }>)[0]!;
+    assert.equal(siteD.reserved, 3);
+    assert.equal(siteD.occupied, 7);
+  } finally {
+    await srv.close();
+  }
+});

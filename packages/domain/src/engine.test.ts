@@ -6,6 +6,7 @@ import { DomainError } from './errors.js';
 import {
   available,
   evaluateCandidate,
+  isSiteFresh,
   rankCandidates,
   reserveSite,
   finishSiteHold,
@@ -173,4 +174,30 @@ test('refreshSiteCounts rejects impossible occupied counts and stale versions', 
 test('finishSiteHold rejects invalid actions and premature admit', () => {
   const held = reserveSite(g, siteD, 1, t);
   assert.throws(() => finishSiteHold(g, held, 'HELD', 'admit', t), hasCode('NOT_IN_TRANSIT'));
+});
+
+test('isSiteFresh rejects future, missing, and >30m reports including excluded sites', () => {
+  const now = '2026-12-19T18:05:00Z';
+  const staleArcade: Site = { ...demo.sites[0]!, reportedAt: '2026-12-19T17:27:00Z' }; // 38m old
+  assert.equal(isSiteFresh(staleArcade, now, 30), false);
+  assert.equal(evaluateCandidate(g, staleArcade, now, 30), 'FAMILY_REQUIRED');
+  assert.equal(isSiteFresh({ reportedAt: null }, now, 30), false);
+  assert.equal(isSiteFresh({ reportedAt: '2026-12-19T18:06:00Z' }, now, 30), false);
+});
+
+test('case consentAt and requestedAt remain separate across reassignment', () => {
+  const tCreate = '2026-12-19T17:36:00Z';
+  const tReq = '2026-12-19T17:42:00Z';
+  const tWithdraw = '2026-12-19T17:44:00Z';
+  const { caseRecord: c1 } = createCaseRecord('c-clock', g, tCreate);
+  assert.equal(c1.consentAt, tCreate);
+  assert.equal(c1.requestedAt, undefined);
+
+  const { nextCase: c2 } = requestShelter(c1, 1, siteD, tReq);
+  assert.equal(c2.consentAt, tCreate);
+  assert.equal(c2.requestedAt, tReq);
+
+  const { nextCase: c3 } = acceptRequest(c2, 2, siteD, 1, 'h-clock', tWithdraw);
+  assert.equal(c3.consentAt, tCreate);
+  assert.equal(c3.requestedAt, undefined);
 });

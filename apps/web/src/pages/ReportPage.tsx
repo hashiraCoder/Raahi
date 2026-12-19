@@ -2,6 +2,7 @@ import { useState, type FormEvent } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { api, ApiClientError, newIdempotencyKey } from '../api/client.ts';
 import type { Extraction, Zone } from '@raahi/contracts';
+import { formatGroupBreakdown, formatZone } from '../utils/format.ts';
 
 const DEMO_HINDI_SAMPLE = 'Kashmere Gate par ek maa aur do bachche hain';
 
@@ -23,10 +24,25 @@ export function ReportPage({ onAnnounce }: { onAnnounce: (msg: string) => void }
 
   const parsedAdults = Number.parseInt(adults, 10);
   const parsedChildren = Number.parseInt(children, 10);
-  const totalPeople =
-    Number.isInteger(parsedAdults) && Number.isInteger(parsedChildren)
-      ? parsedAdults + parsedChildren
-      : 0;
+  const validAdults = Number.isInteger(parsedAdults) && parsedAdults >= 1 ? parsedAdults : 0;
+  const validChildren = Number.isInteger(parsedChildren) && parsedChildren >= 0 ? parsedChildren : 0;
+  const totalPeople = validAdults + validChildren;
+  const isValidGroup = validAdults >= 1 && totalPeople >= 1 && totalPeople <= 20;
+
+  function stepAdults(delta: number) {
+    const base = Number.isInteger(parsedAdults) ? parsedAdults : 0;
+    const next = Math.max(1, Math.min(20 - validChildren, base + delta));
+    setAdults(String(next));
+    setSubmitKey(newIdempotencyKey());
+  }
+
+  function stepChildren(delta: number) {
+    const base = Number.isInteger(parsedChildren) ? parsedChildren : 0;
+    const maxChild = Math.max(0, 20 - Math.max(1, validAdults));
+    const next = Math.max(0, Math.min(maxChild, base + delta));
+    setChildren(String(next));
+    setSubmitKey(newIdempotencyKey());
+  }
 
   async function handleExtract() {
     if (!rawText.trim()) return;
@@ -39,8 +55,9 @@ export function ReportPage({ onAnnounce }: { onAnnounce: (msg: string) => void }
       if (res.adults !== null) setAdults(String(res.adults));
       if (res.children !== null) setChildren(String(res.children));
       if (res.stepFree !== null) setStepFree(res.stepFree);
+      setRawText('');
       setSubmitKey(newIdempotencyKey());
-      onAnnounce('Drafting assistant finished. Review all fields before sending.');
+      onAnnounce('Extracted details loaded. Review all fields before sending.');
     } catch (err) {
       setError(
         err instanceof ApiClientError
@@ -61,13 +78,17 @@ export function ReportPage({ onAnnounce }: { onAnnounce: (msg: string) => void }
     setConsent(false);
     setError(null);
     setSubmitKey(newIdempotencyKey());
-    onAnnounce('Draft abandoned without saving.');
+    onAnnounce('Draft cleared without saving.');
   }
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
+    if (!isValidGroup) {
+      setError('Enter at least 1 adult and a total group size of 1–20.');
+      return;
+    }
     if (!consent) {
-      setError('Explicit consent is required before creating a case.');
+      setError('Explicit group consent is required before sending to coordinator.');
       return;
     }
     setBusy(true);
@@ -84,7 +105,7 @@ export function ReportPage({ onAnnounce }: { onAnnounce: (msg: string) => void }
         submitKey
       );
       setRawText('');
-      onAnnounce(`Case ${receipt.id} sent to coordinator.`);
+      onAnnounce(`Request ${receipt.id} sent to coordinator.`);
       navigate(`/cases/${receipt.id}`);
     } catch (err) {
       if (err instanceof ApiClientError) {
@@ -98,109 +119,115 @@ export function ReportPage({ onAnnounce }: { onAnnounce: (msg: string) => void }
   }
 
   return (
-    <div className="stack-md">
-      <section className="panel stack-md">
+    <div style={{ maxWidth: 680, margin: '0 auto' }} className="stack-md">
+      <div className="row-between">
+        <div>
+          <h1 className="page-title">Who needs shelter tonight?</h1>
+          <p className="muted" style={{ margin: '4px 0 0' }}>
+            Record group size, nearby area, and access needs. Never enter names, phone numbers, or
+            exact street addresses.
+          </p>
+        </div>
+        {totalPeople > 0 && (
+          <span className="badge badge-teal tabular" style={{ fontSize: '0.875rem', padding: '6px 12px' }}>
+            Keep all {totalPeople} together
+          </span>
+        )}
+      </div>
+
+      {/* Compact optional Hindi/Hinglish note prefill */}
+      <section className="panel-subtle stack-sm">
         <div className="row-between">
-          <div>
-            <h1 style={{ margin: 0, fontSize: '1.375rem' }}>Record group shelter request</h1>
-            <p className="muted" style={{ marginTop: 4 }}>
-              No personal names, phone numbers, or exact street locations. Consent is required.
-            </p>
-          </div>
-          {totalPeople > 0 && (
-            <span className="badge badge-teal tabular">Keep all {totalPeople} together</span>
+          <label htmlFor="hindi-draft" style={{ fontWeight: 600, fontSize: '0.875rem' }}>
+            Optional Hindi / Hinglish note (prefill only)
+          </label>
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            onClick={() => {
+              setRawText(DEMO_HINDI_SAMPLE);
+              setExtraction(null);
+            }}
+          >
+            Use example
+          </button>
+        </div>
+        <textarea
+          id="hindi-draft"
+          className="textarea"
+          rows={2}
+          maxLength={600}
+          placeholder="e.g. Kashmere Gate par ek maa aur do bachche hain"
+          value={rawText}
+          onChange={(e) => setRawText(e.target.value)}
+        />
+        <div className="row-gap">
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            disabled={extractBusy || !rawText.trim()}
+            onClick={handleExtract}
+          >
+            {extractBusy ? 'Reviewing...' : 'Review extracted details'}
+          </button>
+          {extraction && (
+            <span className="meta-sm">
+              {extraction.questions.length > 0
+                ? extraction.questions.join(' · ')
+                : 'Prefilled below — verify every field and confirm consent.'}
+            </span>
           )}
         </div>
-
-        <div
-          style={{
-            background: 'var(--bg-canvas)',
-            padding: 16,
-            borderRadius: 8,
-            border: '1px solid var(--border)',
-          }}
-          className="stack-sm"
-        >
-          <div className="row-between">
-            <label htmlFor="hindi-draft" style={{ fontWeight: 600 }}>
-              Optional Hindi / Hinglish note (prefill only)
-            </label>
-            <button
-              type="button"
-              className="btn btn-secondary"
-              onClick={() => {
-                setRawText(DEMO_HINDI_SAMPLE);
-                setExtraction(null);
-              }}
-            >
-              Load demo example
-            </button>
-          </div>
-          <textarea
-            id="hindi-draft"
-            className="textarea"
-            rows={2}
-            maxLength={600}
-            placeholder="e.g. Kashmere Gate par ek maa aur do bachche hain"
-            value={rawText}
-            onChange={(e) => setRawText(e.target.value)}
-          />
-          <div className="row-gap">
-            <button
-              type="button"
-              className="btn btn-secondary"
-              disabled={extractBusy || !rawText.trim()}
-              onClick={handleExtract}
-            >
-              {extractBusy ? 'Extracting...' : 'Prefill from note'}
-            </button>
-            {extraction && (
-              <span className="muted">
-                {extraction.questions.length > 0
-                  ? extraction.questions.join(' · ')
-                  : 'Review prefilled fields below.'}
-              </span>
-            )}
-          </div>
-          {extraction?.review && (
-            <div className="banner banner-amber" role="alert">
-              Flagged for human safeguarding review. Follow local outreach procedures before
-              continuing.
-            </div>
-          )}
-        </div>
-
-        {error && (
-          <div className="banner banner-red" role="alert">
-            {error}
+        {extraction?.review && (
+          <div className="banner banner-amber" role="alert">
+            Flagged for human safeguarding review (unclear guardianship). Confirm with your
+            coordinator before matching.
           </div>
         )}
+      </section>
 
-        <form onSubmit={handleSubmit} className="stack-md">
+      {error && (
+        <div className="banner banner-red" role="alert">
+          {error}
+        </div>
+      )}
+
+      <form onSubmit={handleSubmit} className="panel stack-md">
+        <div className="field">
+          <label htmlFor="zone">Nearby area</label>
+          <select
+            id="zone"
+            className="select"
+            value={zone}
+            onChange={(e) => {
+              setZone(e.target.value as Zone);
+              setSubmitKey(newIdempotencyKey());
+            }}
+          >
+            <option value="KASHMERE_GATE">Kashmere Gate</option>
+          </select>
+        </div>
+
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 16 }}>
           <div className="field">
-            <label htmlFor="zone">Coarse zone</label>
-            <select
-              id="zone"
-              className="select"
-              value={zone}
-              onChange={(e) => {
-                setZone(e.target.value as Zone);
-                setSubmitKey(newIdempotencyKey());
-              }}
-            >
-              <option value="KASHMERE_GATE">Kashmere Gate</option>
-            </select>
-          </div>
-
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
-            <div className="field">
-              <label htmlFor="adults">Adults (1–20)</label>
+            <label htmlFor="adults">Adults (1–20)</label>
+            <div className="stepper">
+              <button
+                type="button"
+                className="stepper-btn"
+                aria-label="Decrease adults"
+                disabled={validAdults <= 1}
+                onClick={() => stepAdults(-1)}
+              >
+                −
+              </button>
               <input
                 id="adults"
                 type="number"
                 min={1}
                 max={20}
                 className="input tabular"
+                style={{ textAlign: 'center', fontWeight: 700 }}
                 value={adults}
                 onChange={(e) => {
                   setAdults(e.target.value);
@@ -208,16 +235,37 @@ export function ReportPage({ onAnnounce }: { onAnnounce: (msg: string) => void }
                 }}
                 required
               />
+              <button
+                type="button"
+                className="stepper-btn"
+                aria-label="Increase adults"
+                disabled={totalPeople >= 20}
+                onClick={() => stepAdults(1)}
+              >
+                +
+              </button>
             </div>
+          </div>
 
-            <div className="field">
-              <label htmlFor="children">Children (0–19)</label>
+          <div className="field">
+            <label htmlFor="children">Children (0–19)</label>
+            <div className="stepper">
+              <button
+                type="button"
+                className="stepper-btn"
+                aria-label="Decrease children"
+                disabled={validChildren <= 0}
+                onClick={() => stepChildren(-1)}
+              >
+                −
+              </button>
               <input
                 id="children"
                 type="number"
                 min={0}
                 max={19}
                 className="input tabular"
+                style={{ textAlign: 'center', fontWeight: 700 }}
                 value={children}
                 onChange={(e) => {
                   setChildren(e.target.value);
@@ -225,50 +273,65 @@ export function ReportPage({ onAnnounce }: { onAnnounce: (msg: string) => void }
                 }}
                 required
               />
+              <button
+                type="button"
+                className="stepper-btn"
+                aria-label="Increase children"
+                disabled={totalPeople >= 20}
+                onClick={() => stepChildren(1)}
+              >
+                +
+              </button>
             </div>
           </div>
+        </div>
 
-          <label className="checkbox-row">
-            <input
-              type="checkbox"
-              checked={stepFree}
-              onChange={(e) => {
-                setStepFree(e.target.checked);
-                setSubmitKey(newIdempotencyKey());
-              }}
-            />
-            <span>Step-free entrance required</span>
-          </label>
+        <label className="checkbox-row">
+          <input
+            type="checkbox"
+            checked={stepFree}
+            onChange={(e) => {
+              setStepFree(e.target.checked);
+              setSubmitKey(newIdempotencyKey());
+            }}
+          />
+          <span>Step-free entrance required (wheelchair, mobility aid, or difficulty with stairs)</span>
+        </label>
 
-          <label className="checkbox-row">
-            <input
-              type="checkbox"
-              checked={consent}
-              onChange={(e) => {
-                setConsent(e.target.checked);
-                setSubmitKey(newIdempotencyKey());
-              }}
-            />
-            <span>
-              <strong>Group agreed to seek shelter</strong> — I have explained the request and
-              the group consents to shelter coordination.
-            </span>
-          </label>
-
-          <div className="row-between">
-            <button type="button" className="btn btn-secondary" onClick={handleAbandon}>
-              Abandon without saving
-            </button>
-            <button
-              type="submit"
-              className="btn btn-primary"
-              disabled={busy || !consent || totalPeople < 1 || totalPeople > 20}
-            >
-              {busy ? 'Sending...' : 'Send to coordinator'}
-            </button>
+        {isValidGroup && (
+          <div className="panel-subtle stack-xs">
+            <div style={{ fontWeight: 600, fontSize: '0.875rem' }}>Review before sending</div>
+            <div className="muted tabular">
+              {formatGroupBreakdown({ adults: validAdults, children: validChildren })} ·{' '}
+              {formatZone(zone)} · {stepFree ? 'Step-free required' : 'Standard access OK'} · Keep
+              all {totalPeople} together
+            </div>
           </div>
-        </form>
-      </section>
+        )}
+
+        <label className="checkbox-row">
+          <input
+            type="checkbox"
+            checked={consent}
+            onChange={(e) => {
+              setConsent(e.target.checked);
+              setSubmitKey(newIdempotencyKey());
+            }}
+          />
+          <span>
+            <strong>Group agreed to seek shelter</strong> (explicit verbal consent confirmed)
+          </span>
+        </label>
+
+        <div className="row-between">
+          <button type="button" className="btn btn-secondary" onClick={handleAbandon}>
+            Clear draft
+          </button>
+          <button type="submit" className="btn btn-primary" disabled={busy || !consent || !isValidGroup}>
+            {busy ? 'Sending...' : 'Send to coordinator'}
+          </button>
+        </div>
+      </form>
     </div>
   );
 }

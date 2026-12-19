@@ -79,6 +79,7 @@ export function requestShelter(
     ...caseRecord,
     status: 'PENDING',
     shelterId: site.id,
+    requestedAt: nowIso,
     version: caseRecord.version + 1,
     updatedAt: nowIso,
   };
@@ -88,6 +89,7 @@ export function requestShelter(
     at: nowIso,
     from: 'OPEN',
     to: 'PENDING',
+    shelterId: site.id,
   };
   return { nextCase, event };
 }
@@ -121,6 +123,7 @@ export function withdrawRequest(
     reasonCode,
     from: 'PENDING',
     to: 'OPEN',
+    shelterId: caseRecord.shelterId,
   };
   return { nextCase, event, previousShelterId: caseRecord.shelterId };
 }
@@ -154,6 +157,7 @@ export function declineRequest(
     reasonCode,
     from: 'PENDING',
     to: 'OPEN',
+    shelterId: caseRecord.shelterId,
   };
   return { nextCase, event, previousShelterId: caseRecord.shelterId };
 }
@@ -178,8 +182,14 @@ export function acceptRequest(
   const expiresAt = new Date(Date.parse(nowIso) + holdMinutes * 60_000).toISOString();
 
   const nextCase: Case = {
-    ...caseRecord,
+    zone: caseRecord.zone,
+    adults: caseRecord.adults,
+    children: caseRecord.children,
+    stepFree: caseRecord.stepFree,
+    id: caseRecord.id,
     status: 'HELD',
+    consentAt: caseRecord.consentAt,
+    shelterId: caseRecord.shelterId,
     holdId,
     expiresAt,
     version: caseRecord.version + 1,
@@ -191,6 +201,7 @@ export function acceptRequest(
     at: nowIso,
     from: 'PENDING',
     to: 'HELD',
+    shelterId: site.id,
   };
   return { nextCase, nextSite, event };
 }
@@ -232,6 +243,7 @@ export function departCase(
     at: nowIso,
     from: 'HELD',
     to: 'EN_ROUTE',
+    shelterId: caseRecord.shelterId,
   };
   return { nextCase, event };
 }
@@ -271,6 +283,7 @@ export function expireHold(
     reasonCode: 'HOLD_EXPIRED',
     from: 'HELD',
     to: 'OPEN',
+    shelterId: caseRecord.shelterId,
   };
   return { nextCase, nextSite, event, previousShelterId: caseRecord.shelterId };
 }
@@ -313,6 +326,7 @@ export function revokeHold(
     reasonCode,
     from: caseRecord.status,
     to: nextStatus,
+    shelterId: site.id,
   };
   return { nextCase, nextSite, event, previousShelterId: site.id };
 }
@@ -384,6 +398,7 @@ export function admitCase(
     at: nowIso,
     from: 'EN_ROUTE',
     to: 'ADMITTED',
+    shelterId: site.id,
   };
   return { nextCase, nextSite, event };
 }

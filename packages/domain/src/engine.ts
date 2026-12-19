@@ -34,6 +34,17 @@ export function groupSize(group: GroupRequirements): number {
   return group.adults + group.children;
 }
 
+export function isSiteFresh(
+  site: Pick<Site, 'reportedAt'>,
+  nowIso: string,
+  freshMinutes = 30
+): boolean {
+  const nowMs = Date.parse(nowIso);
+  const reportedMs = site.reportedAt ? Date.parse(site.reportedAt) : Number.NaN;
+  const ageMs = nowMs - reportedMs;
+  return Number.isFinite(ageMs) && ageMs >= 0 && ageMs <= freshMinutes * 60_000;
+}
+
 export function evaluateCandidate(
   group: GroupRequirements,
   site: Site,
@@ -41,14 +52,11 @@ export function evaluateCandidate(
   freshMinutes = 30
 ): CandidateReason {
   const n = groupSize(group);
-  const nowMs = Date.parse(nowIso);
-  const reportedMs = site.reportedAt ? Date.parse(site.reportedAt) : Number.NaN;
-  const ageMs = nowMs - reportedMs;
 
   if (site.accepting !== true) return 'PAUSED';
   if (group.children > 0 && site.family !== true) return 'FAMILY_REQUIRED';
   if (group.stepFree && site.stepFree !== true) return 'ACCESS_REQUIRED';
-  if (!Number.isFinite(ageMs) || ageMs < 0 || ageMs > freshMinutes * 60_000) {
+  if (!isSiteFresh(site, nowIso, freshMinutes)) {
     return 'UNVERIFIED';
   }
   return available(site) >= n ? 'REQUESTABLE' : 'NO_SPACE';

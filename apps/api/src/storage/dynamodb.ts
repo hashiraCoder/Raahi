@@ -115,6 +115,7 @@ export class DynamoRepository implements RaahiRepository {
     if (typeof item.holdId === 'string') c.holdId = item.holdId;
     if (typeof item.expiresAt === 'string') c.expiresAt = item.expiresAt;
     if (typeof item.followUpAt === 'string') c.followUpAt = item.followUpAt;
+    if (typeof item.requestedAt === 'string') c.requestedAt = item.requestedAt;
     if (typeof item.previousShelterId === 'string') c.previousShelterId = item.previousShelterId;
     return c;
   }
@@ -321,6 +322,7 @@ export class DynamoRepository implements RaahiRepository {
       actorRef: item.actorRef as string,
       correlationId: item.correlationId as string,
       previousShelterId: item.previousShelterId as string | undefined,
+      shelterId: item.shelterId as string | undefined,
     }));
     return { items, nextCursor: encodeCursor(res.LastEvaluatedKey) };
   }

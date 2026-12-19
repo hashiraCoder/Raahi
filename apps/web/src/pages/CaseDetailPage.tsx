@@ -13,10 +13,52 @@ import { api, ApiClientError, newIdempotencyKey } from '../api/client.ts';
 import {
   formatAge,
   formatCountdown,
+  formatDistance,
+  formatDurationMinutes,
+  formatEventSummary,
+  formatGroupBreakdown,
+  formatGroupTitle,
   formatIstTime,
+  getSitePublishableAvailability,
   reasonLabel,
   statusBadgeMeta,
 } from '../utils/format.ts';
+
+function ProgressTracker({ status }: { status: Case['status'] }) {
+  const steps = [
+    { key: 'OPEN', label: 'Submitted' },
+    { key: 'PENDING', label: 'Requested' },
+    { key: 'HELD', label: 'Spaces held' },
+    { key: 'EN_ROUTE', label: 'In transit' },
+    { key: 'ADMITTED', label: 'Arrived' },
+  ];
+  const order = ['OPEN', 'PENDING', 'HELD', 'EN_ROUTE', 'ADMITTED'];
+  const currentIdx = order.indexOf(status);
+
+  return (
+    <div className="progress-steps" aria-label="Case progress">
+      {steps.map((s, idx) => {
+        let cls = 'progress-step';
+        if (status === 'REVIEW' && s.key === 'OPEN') {
+          cls += ' alert';
+        } else if (status === 'CANCELLED') {
+          cls += '';
+        } else if (idx < currentIdx || status === 'ADMITTED') {
+          cls += ' done';
+        } else if (idx === currentIdx) {
+          cls += ' current';
+        }
+        return (
+          <span key={s.key} className={cls}>
+            {s.label}
+          </span>
+        );
+      })}
+      {status === 'REVIEW' && <span className="progress-step alert">Review required</span>}
+      {status === 'CANCELLED' && <span className="progress-step">Closed</span>}
+    </div>
+  );
+}
 
 export function CaseDetailPage({
   role,
@@ -39,12 +81,15 @@ export function CaseDetailPage({
   const [suggestion, setSuggestion] = useState<SuggestResponse | null>(null);
   const [suggestBusy, setSuggestBusy] = useState(false);
 
-  const [withdrawReason, setWithdrawReason] = useState<WithdrawReasonCode>('CHANGE');
+  const [withdrawReason, setWithdrawReason] = useState<WithdrawReasonCode | ''>('');
   const [consentRechecked, setConsentRechecked] = useState(false);
   const [destinationConfirmed, setDestinationConfirmed] = useState(false);
   const [contactConfirmed, setContactConfirmed] = useState(false);
   const [nextStepAgreed, setNextStepAgreed] = useState(false);
-  const [cancelReason, setCancelReason] = useState<CancelReasonCode>('CONSENT_WITHDRAWN');
+
+  // Secondary cancellation flow with blank required reason & confirmation
+  const [showCancelFlow, setShowCancelFlow] = useState(false);
+  const [cancelReason, setCancelReason] = useState<CancelReasonCode | ''>('');
   const [followUpConfirmed, setFollowUpConfirmed] = useState(false);
 
   const [nowMs, setNowMs] = useState(() => Date.now());
@@ -100,6 +145,9 @@ export function CaseDetailPage({
       setNotice(label);
       onAnnounce(label);
       setSuggestion(null);
+      setWithdrawReason('');
+      setShowCancelFlow(false);
+      setCancelReason('');
       await load();
       statusRef.current?.focus();
     } catch (err) {
@@ -144,22 +192,42 @@ export function CaseDetailPage({
   const totalPeople = caseData.adults + caseData.children;
   const meta = statusBadgeMeta(caseData.status);
   const lastRevoke = [...events].reverse().find((e) => e.action === 'revoke');
+  const pendingSince = caseData.requestedAt ?? caseData.updatedAt;
   const isOverdue =
-    caseData.status === 'PENDING' && nowMs - Date.parse(caseData.updatedAt) >= 5 * 60_000;
-  const hasRequestable = candidates.some(
+    caseData.status === 'PENDING' && nowMs - Date.parse(pendingSince) >= 5 * 60_000;
+
+  const siteLabels: Record<string, string> = {};
+  for (const c of candidates) {
+    siteLabels[c.site.id] = c.site.label;
+  }
+
+  const targetCandidate = caseData.shelterId
+    ? candidates.find((c) => c.site.id === caseData.shelterId) ?? null
+    : null;
+  const targetSiteName = targetCandidate?.site.label ?? (caseData.shelterId ? `Shelter ${caseData.shelterId}` : 'shelter');
+
+  const requestableCandidates = candidates.filter((c) => c.reason === 'REQUESTABLE');
+  const bestCandidate = requestableCandidates[0] ?? null;
+  const hasRequestableOrUnverified = candidates.some(
     (c) => c.reason === 'REQUESTABLE' || c.reason === 'UNVERIFIED'
   );
+
   const canVolunteerCancel =
     role === 'VOLUNTEER' && ['OPEN', 'PENDING', 'HELD'].includes(caseData.status);
   const canCoordinatorCancel =
     role === 'COORDINATOR' && !['ADMITTED', 'CANCELLED'].includes(caseData.status);
 
+  const revokedBeforeAdmission = events.some((e) => e.action === 'revoke');
+
   return (
     <div className="stack-md">
-      <div>
+      <div className="row-between">
         <Link to={role === 'COORDINATOR' ? '/desk' : '/my-cases'} className="muted">
-          ← Back to list
+          ← Back to {role === 'COORDINATOR' ? 'coordinator desk' : 'my cases'}
         </Link>
+        <span className="meta-sm tabular">
+          Ref {caseData.id} · Updated {formatIstTime(caseData.updatedAt)} IST
+        </span>
       </div>
 
       {error && (
@@ -175,31 +243,223 @@ export function CaseDetailPage({
 
       <div className="case-grid">
         <div className="stack-md">
+          {/* Case Summary & Next-Action Panel */}
           <section className="panel stack-md" ref={statusRef} tabIndex={-1}>
             <div className="row-between">
               <div>
-                <h1 style={{ margin: 0, fontSize: '1.375rem' }} className="tabular">
-                  Case {caseData.id} · {totalPeople} people
-                </h1>
-                <p className="muted" style={{ marginTop: 4 }}>
-                  {caseData.zone} · {caseData.adults} adults, {caseData.children} children ·{' '}
-                  {caseData.stepFree ? 'Step-free required' : 'Standard access'} · Consent{' '}
-                  {formatIstTime(caseData.consentAt)} IST
+                <h1 className="page-title">{formatGroupTitle(caseData)}</h1>
+                <p className="muted tabular" style={{ margin: '4px 0 0' }}>
+                  {formatGroupBreakdown(caseData)} ·{' '}
+                  {caseData.stepFree ? 'Step-free required' : 'Standard access OK'} · Open for{' '}
+                  {formatDurationMinutes(caseData.consentAt, nowMs)}
                 </p>
               </div>
               <span className={meta.cls}>
-                <span>{meta.icon}</span>
+                <span aria-hidden="true">{meta.icon}</span>
                 <span>{meta.label}</span>
               </span>
             </div>
 
-            {lastRevoke && caseData.status === 'OPEN' && (
-              <div className="banner banner-amber" role="alert">
-                Previous hold was revoked ({lastRevoke.reasonCode ?? 'FACILITY_ISSUE'}). Select an
-                alternative shelter below.
+            <ProgressTracker status={caseData.status} />
+
+            {/* OPEN state */}
+            {caseData.status === 'OPEN' && lastRevoke && (
+              <div className="banner banner-amber stack-xs" role="alert">
+                <strong>
+                  {lastRevoke.shelterId ? siteLabels[lastRevoke.shelterId] ?? `Shelter ${lastRevoke.shelterId}` : 'Previous shelter'} withdrew its confirmation.
+                </strong>
+                <div>
+                  All {totalPeople} {totalPeople === 1 ? 'space was' : 'spaces were'} released and that
+                  shelter is paused for review. Select an alternative below.
+                </div>
               </div>
             )}
 
+            {caseData.status === 'OPEN' && role === 'COORDINATOR' && bestCandidate && (
+              <div className="panel-subtle stack-sm" style={{ borderColor: 'var(--teal)' }}>
+                <div className="row-between">
+                  <div>
+                    <div className="meta-sm" style={{ color: 'var(--teal)', fontWeight: 700 }}>
+                      RECOMMENDED MATCH · WHY {bestCandidate.site.label.toUpperCase()}?
+                    </div>
+                    <strong style={{ fontSize: '1.0625rem' }}>{bestCandidate.site.label}</strong> ·{' '}
+                    <span className="tabular">{formatDistance(bestCandidate.site.distanceM)}</span>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    disabled={offline || busy}
+                    onClick={() =>
+                      runAction(`Requested ${bestCandidate.site.label}.`, async (key) => {
+                        await api.requestCase(
+                          caseData.id,
+                          { caseVersion: caseData.version, siteId: bestCandidate.site.id },
+                          key
+                        );
+                      })
+                    }
+                  >
+                    Request {totalPeople} {totalPeople === 1 ? 'space' : 'spaces'}
+                  </button>
+                </div>
+                <div className="muted tabular">
+                  {getSitePublishableAvailability(bestCandidate.site, nowMs).text} · Reported{' '}
+                  {formatAge(bestCandidate.site.reportedAt, nowMs)} ·{' '}
+                  {bestCandidate.site.family ? 'Accepts families' : 'Adults only'} ·{' '}
+                  {bestCandidate.site.stepFree ? 'Step-free access' : 'Stairs'}
+                </div>
+              </div>
+            )}
+
+            {caseData.status === 'OPEN' && role === 'VOLUNTEER' && (
+              <div className="panel-subtle">
+                <strong>Waiting for coordinator</strong>
+                <p className="muted" style={{ margin: '4px 0 0' }}>
+                  Your request is in the coordinator queue. No spaces are reserved yet.
+                </p>
+              </div>
+            )}
+
+            {/* PENDING state */}
+            {caseData.status === 'PENDING' && (
+              <div className="banner banner-amber stack-sm">
+                {role === 'VOLUNTEER' ? (
+                  <>
+                    <strong>Waiting for {targetSiteName} to reply. No spaces reserved yet.</strong>
+                    <div className="tabular">
+                      Awaiting reply for {formatDurationMinutes(pendingSince, nowMs)} · Next
+                      responsible: Shelter operator at {targetSiteName}.
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <div>
+                      <strong>Awaiting reply from {targetSiteName}</strong> · Awaiting reply for{' '}
+                      <span className="tabular">{formatDurationMinutes(pendingSince, nowMs)}</span>
+                      {isOverdue ? ' · Overdue (>5 min)' : ''}
+                    </div>
+                    {targetCandidate && (
+                      <div className="tabular" style={{ fontSize: '0.875rem' }}>
+                        {targetCandidate.reason === 'UNVERIFIED'
+                          ? `Verification requested — ${targetSiteName}'s last report is ${formatAge(
+                              targetCandidate.site.reportedAt,
+                              nowMs
+                            )}.`
+                          : `Report age: ${formatAge(targetCandidate.site.reportedAt, nowMs)} · Operator at ${targetSiteName} must confirm or decline.`}
+                      </div>
+                    )}
+                    <div className="row-gap" style={{ marginTop: 4 }}>
+                      <select
+                        aria-label="Withdraw reason"
+                        className="select"
+                        style={{ width: 'auto', minWidth: 220 }}
+                        value={withdrawReason}
+                        onChange={(e) => setWithdrawReason(e.target.value as WithdrawReasonCode | '')}
+                      >
+                        <option value="">Select reason to withdraw...</option>
+                        <option value="TIMEOUT">Operator did not reply in time</option>
+                        <option value="CHANGE">Switch to another shelter</option>
+                      </select>
+                      <button
+                        type="button"
+                        className="btn btn-secondary"
+                        disabled={offline || busy || !withdrawReason}
+                        onClick={() =>
+                          runAction('Request withdrawn; case reopened.', async (key) => {
+                            await api.withdrawCase(
+                              caseData.id,
+                              {
+                                caseVersion: caseData.version,
+                                reasonCode: withdrawReason as WithdrawReasonCode,
+                              },
+                              key
+                            );
+                          })
+                        }
+                      >
+                        Withdraw request
+                      </button>
+                    </div>
+                  </>
+                )}
+              </div>
+            )}
+
+            {/* HELD state */}
+            {caseData.status === 'HELD' && (
+              <div className="banner banner-teal stack-sm">
+                <div className="row-between">
+                  <span>
+                    <strong>
+                      {totalPeople} {totalPeople === 1 ? 'space' : 'spaces'} held at {targetSiteName}
+                    </strong>{' '}
+                    <span className="meta-sm tabular">(Ref {caseData.holdId})</span>
+                  </span>
+                  <strong className="tabular">
+                    Expires in {formatCountdown(caseData.expiresAt, nowMs)} (
+                    {formatIstTime(caseData.expiresAt)} IST)
+                  </strong>
+                </div>
+                {role === 'COORDINATOR' && caseData.holdId && (
+                  <div className="stack-xs">
+                    <label className="checkbox-row">
+                      <input
+                        type="checkbox"
+                        checked={consentRechecked}
+                        onChange={(e) => setConsentRechecked(e.target.checked)}
+                      />
+                      <span>Group consent rechecked before departure</span>
+                    </label>
+                    <label className="checkbox-row">
+                      <input
+                        type="checkbox"
+                        checked={destinationConfirmed}
+                        onChange={(e) => setDestinationConfirmed(e.target.checked)}
+                      />
+                      <span>Destination {targetSiteName} confirmed</span>
+                    </label>
+                    <div>
+                      <button
+                        type="button"
+                        className="btn btn-primary"
+                        disabled={offline || busy || !consentRechecked || !destinationConfirmed}
+                        onClick={() =>
+                          runAction('Departure recorded; awaiting shelter arrival.', async (key) => {
+                            await api.departCase(
+                              caseData.id,
+                              {
+                                caseVersion: caseData.version,
+                                holdId: caseData.holdId!,
+                                consentRechecked: true,
+                                destinationConfirmed: true,
+                              },
+                              key
+                            );
+                          })
+                        }
+                      >
+                        Record departure
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* EN_ROUTE state */}
+            {caseData.status === 'EN_ROUTE' && (
+              <div className="banner banner-teal stack-xs">
+                <strong>In transit to {targetSiteName}</strong>
+                <div>
+                  Arrival pending operator confirmation (no automatic arrival).
+                  {caseData.followUpAt
+                    ? ` Follow-up due by ${formatIstTime(caseData.followUpAt)} IST.`
+                    : ''}
+                </div>
+              </div>
+            )}
+
+            {/* REVIEW state */}
             {caseData.status === 'REVIEW' && (
               <div className="banner banner-red stack-sm" role="alert">
                 <div>
@@ -207,7 +467,7 @@ export function CaseDetailPage({
                   blocked until coordinator confirms human contact with the outreach team.
                 </div>
                 {role === 'COORDINATOR' && (
-                  <div className="stack-sm">
+                  <div className="stack-xs">
                     <label className="checkbox-row">
                       <input
                         type="checkbox"
@@ -224,141 +484,51 @@ export function CaseDetailPage({
                       />
                       <span>Next step agreed before rematching</span>
                     </label>
-                    <button
-                      type="button"
-                      className="btn btn-primary"
-                      disabled={offline || busy || !contactConfirmed || !nextStepAgreed}
-                      onClick={() =>
-                        runAction('Review acknowledged; case reopened.', async (key) => {
-                          await api.acknowledgeCase(
-                            caseData.id,
-                            {
-                              caseVersion: caseData.version,
-                              contactConfirmed: true,
-                              nextStepAgreed: true,
-                            },
-                            key
-                          );
-                        })
-                      }
-                    >
-                      Acknowledge & reopen
-                    </button>
+                    <div>
+                      <button
+                        type="button"
+                        className="btn btn-primary"
+                        disabled={offline || busy || !contactConfirmed || !nextStepAgreed}
+                        onClick={() =>
+                          runAction('Review acknowledged; case reopened.', async (key) => {
+                            await api.acknowledgeCase(
+                              caseData.id,
+                              {
+                                caseVersion: caseData.version,
+                                contactConfirmed: true,
+                                nextStepAgreed: true,
+                              },
+                              key
+                            );
+                          })
+                        }
+                      >
+                        Acknowledge & reopen
+                      </button>
+                    </div>
                   </div>
                 )}
               </div>
             )}
 
-            {caseData.status === 'PENDING' && (
-              <div className="banner banner-amber stack-sm">
-                <div>
-                  Awaiting confirmation from <strong>Shelter {caseData.shelterId}</strong> · Waiting{' '}
-                  {formatAge(caseData.updatedAt, nowMs)}
-                  {isOverdue ? ' · Overdue (>5 min)' : ''}
-                </div>
-                {role === 'COORDINATOR' && (
-                  <div className="row-gap">
-                    <select
-                      aria-label="Withdraw reason"
-                      className="select"
-                      style={{ width: 'auto' }}
-                      value={withdrawReason}
-                      onChange={(e) => setWithdrawReason(e.target.value as WithdrawReasonCode)}
-                    >
-                      <option value="CHANGE">Change destination</option>
-                      <option value="TIMEOUT">Operator timeout</option>
-                    </select>
-                    <button
-                      type="button"
-                      className="btn btn-secondary"
-                      disabled={offline || busy}
-                      onClick={() =>
-                        runAction('Request withdrawn; case reopened.', async (key) => {
-                          await api.withdrawCase(
-                            caseData.id,
-                            { caseVersion: caseData.version, reasonCode: withdrawReason },
-                            key
-                          );
-                        })
-                      }
-                    >
-                      Withdraw request
-                    </button>
-                  </div>
-                )}
-              </div>
-            )}
-
-            {caseData.status === 'HELD' && (
-              <div className="banner banner-teal stack-sm">
-                <div className="row-between">
-                  <span>
-                    <strong>Space held at Shelter {caseData.shelterId}</strong> (Hold{' '}
-                    {caseData.holdId})
-                  </span>
-                  <strong className="tabular">
-                    Expires in {formatCountdown(caseData.expiresAt, nowMs)}
-                  </strong>
-                </div>
-                {role === 'COORDINATOR' && caseData.holdId && (
-                  <div className="stack-sm">
-                    <label className="checkbox-row">
-                      <input
-                        type="checkbox"
-                        checked={consentRechecked}
-                        onChange={(e) => setConsentRechecked(e.target.checked)}
-                      />
-                      <span>Group consent rechecked before departure</span>
-                    </label>
-                    <label className="checkbox-row">
-                      <input
-                        type="checkbox"
-                        checked={destinationConfirmed}
-                        onChange={(e) => setDestinationConfirmed(e.target.checked)}
-                      />
-                      <span>Destination Shelter {caseData.shelterId} confirmed</span>
-                    </label>
-                    <button
-                      type="button"
-                      className="btn btn-primary"
-                      disabled={offline || busy || !consentRechecked || !destinationConfirmed}
-                      onClick={() =>
-                        runAction('Departure recorded; awaiting shelter arrival.', async (key) => {
-                          await api.departCase(
-                            caseData.id,
-                            {
-                              caseVersion: caseData.version,
-                              holdId: caseData.holdId!,
-                              consentRechecked: true,
-                              destinationConfirmed: true,
-                            },
-                            key
-                          );
-                        })
-                      }
-                    >
-                      Record departure
-                    </button>
-                  </div>
-                )}
-              </div>
-            )}
-
-            {caseData.status === 'EN_ROUTE' && (
-              <div className="banner banner-teal">
-                <strong>In transit to Shelter {caseData.shelterId}</strong> · Admission pending
-                operator confirmation (no automatic arrival).
-              </div>
-            )}
-
+            {/* ADMITTED state */}
             {caseData.status === 'ADMITTED' && (
-              <div className="banner banner-teal">
-                <strong>Admitted at Shelter {caseData.shelterId}</strong> · Confirmed by receiving
-                operator at {formatIstTime(caseData.updatedAt)} IST.
+              <div className="banner banner-teal stack-xs">
+                <strong>
+                  Arrival confirmed at {targetSiteName} · {totalPeople}{' '}
+                  {totalPeople === 1 ? 'person' : 'people'} admitted
+                </strong>
+                <div className="tabular">
+                  Confirmed by receiving operator at {formatIstTime(caseData.updatedAt)} IST.
+                  {revokedBeforeAdmission
+                    ? ' Recovered after an earlier shelter withdrawal.'
+                    : ''}
+                </div>
               </div>
             )}
           </section>
 
+          {/* Candidates & Activity Tabs */}
           <section className="panel">
             <div className="tabs" role="tablist">
               {role === 'COORDINATOR' && (
@@ -369,7 +539,7 @@ export function CaseDetailPage({
                   className={`tab-btn ${tab === 'candidates' ? 'active' : ''}`}
                   onClick={() => setTab('candidates')}
                 >
-                  Candidates ({candidates.length})
+                  Shelters ({candidates.length})
                 </button>
               )}
               <button
@@ -379,7 +549,7 @@ export function CaseDetailPage({
                 className={`tab-btn ${tab === 'activity' ? 'active' : ''}`}
                 onClick={() => setTab('activity')}
               >
-                Activity ({events.length})
+                Timeline ({events.length})
               </button>
             </div>
 
@@ -387,11 +557,11 @@ export function CaseDetailPage({
               <div className="stack-md">
                 <div className="row-between">
                   <span className="muted">
-                    Deterministic ranking: Requestable → Unverified → Excluded
+                    Ranked: Verified & suitable → Outdated report → Excluded
                   </span>
                   <button
                     type="button"
-                    className="btn btn-secondary"
+                    className="btn btn-secondary btn-sm"
                     disabled={suggestBusy || offline}
                     onClick={handleSuggest}
                   >
@@ -402,43 +572,49 @@ export function CaseDetailPage({
                 {suggestion && (
                   <div className="banner banner-teal">
                     {suggestion.siteId
-                      ? `Assistant suggests Shelter ${suggestion.siteId} (${suggestion.reasons.join(', ')})`
-                      : `Manual mode / no automated pick (${suggestion.reasons.join(', ')})`}
+                      ? `Assistant suggests ${siteLabels[suggestion.siteId] ?? `Shelter ${suggestion.siteId}`} (${suggestion.reasons.join(', ')})`
+                      : `Manual mode (${suggestion.reasons.join(', ')})`}
                   </div>
                 )}
 
-                {caseData.status === 'OPEN' && !hasRequestable && (
+                {caseData.status === 'OPEN' && !hasRequestableOrUnverified && (
                   <div className="banner banner-amber">
                     No confirmed option. Keep this case open and contact your coordinator lead.
                   </div>
                 )}
 
                 {candidates.map(({ site, reason }) => {
-                  const free = site.capacity - site.occupied - site.reserved;
+                  const avail = getSitePublishableAvailability(site, nowMs);
                   const isRequestable = reason === 'REQUESTABLE';
                   const isUnverified = reason === 'UNVERIFIED';
+                  const isCurrentTarget =
+                    caseData.status === 'PENDING' && caseData.shelterId === site.id;
                   const canRequest =
                     caseData.status === 'OPEN' && (isRequestable || isUnverified);
+
                   return (
                     <div
                       key={site.id}
+                      className="panel-subtle stack-xs"
                       style={{
-                        border: '1px solid var(--border)',
-                        borderRadius: 8,
-                        padding: 14,
+                        borderColor: isCurrentTarget
+                          ? 'var(--amber-border)'
+                          : isRequestable && caseData.status === 'OPEN'
+                            ? 'var(--teal)'
+                            : 'var(--border)',
+                        background: 'var(--bg-panel)',
                       }}
-                      className="stack-sm"
                     >
                       <div className="row-between">
                         <div>
                           <strong>{site.label}</strong> ·{' '}
-                          <span className="tabular">{site.distanceM} m</span>
+                          <span className="tabular">{formatDistance(site.distanceM)}</span>
                         </div>
                         <span
                           className={
                             isRequestable
                               ? 'badge badge-teal'
-                              : isUnverified
+                              : isUnverified || !avail.fresh
                                 ? 'badge badge-amber'
                                 : 'badge badge-red'
                           }
@@ -446,40 +622,49 @@ export function CaseDetailPage({
                           {reasonLabel(reason)}
                         </span>
                       </div>
+
                       <div className="muted tabular">
-                        {isUnverified
-                          ? `Availability: Unknown · check with operator (Reported ${formatAge(
-                              site.reportedAt,
-                              nowMs
-                            )})`
-                          : `Available: ${free} / ${site.capacity} · Reported ${formatAge(
-                              site.reportedAt,
-                              nowMs
-                            )}`}{' '}
-                        · {site.family ? 'Family OK' : 'Adults only'} ·{' '}
+                        {avail.text} · Reported {formatAge(site.reportedAt, nowMs)} ·{' '}
+                        {site.family ? 'Accepts families' : 'Adults only'} ·{' '}
                         {site.stepFree ? 'Step-free' : 'Stairs'}
                       </div>
+
+                      {caseData.status === 'PENDING' && isRequestable && !isCurrentTarget && (
+                        <div className="meta-sm" style={{ color: 'var(--amber)' }}>
+                          To request {site.label}, first withdraw the active request to{' '}
+                          {targetSiteName}.
+                        </div>
+                      )}
+
                       <div>
-                        <button
-                          type="button"
-                          className={isRequestable ? 'btn btn-primary' : 'btn btn-secondary'}
-                          disabled={offline || busy || !canRequest}
-                          onClick={() =>
-                            runAction(`Requested ${site.label}.`, async (key) => {
-                              await api.requestCase(
-                                caseData.id,
-                                { caseVersion: caseData.version, siteId: site.id },
-                                key
-                              );
-                            })
-                          }
-                        >
-                          {isRequestable
-                            ? `Request ${totalPeople} spaces`
-                            : isUnverified
-                              ? 'Ask to verify'
-                              : `Excluded (${reason})`}
-                        </button>
+                        {canRequest ? (
+                          <button
+                            type="button"
+                            className={isRequestable ? 'btn btn-primary btn-sm' : 'btn btn-secondary btn-sm'}
+                            disabled={offline || busy}
+                            onClick={() =>
+                              runAction(`Requested ${site.label}.`, async (key) => {
+                                await api.requestCase(
+                                  caseData.id,
+                                  { caseVersion: caseData.version, siteId: site.id },
+                                  key
+                                );
+                              })
+                            }
+                          >
+                            {isRequestable
+                              ? `Request ${totalPeople} ${totalPeople === 1 ? 'space' : 'spaces'}`
+                              : 'Ask to verify'}
+                          </button>
+                        ) : (
+                          <span className="meta-sm">
+                            {isCurrentTarget
+                              ? 'Current pending request'
+                              : caseData.status !== 'OPEN'
+                                ? `Case is ${statusBadgeMeta(caseData.status).label.toLowerCase()}`
+                                : reasonLabel(reason)}
+                          </span>
+                        )}
                       </div>
                     </div>
                   );
@@ -489,87 +674,123 @@ export function CaseDetailPage({
 
             {tab === 'activity' && (
               <div className="stack-sm">
-                {events.map((ev, idx) => (
-                  <div
-                    key={`${ev.at}-${idx}`}
-                    style={{
-                      borderBottom: '1px solid var(--border)',
-                      paddingBottom: 10,
-                    }}
-                  >
-                    <div className="row-between">
-                      <strong>
-                        {ev.role} · {ev.action}
-                        {ev.reasonCode ? ` (${ev.reasonCode})` : ''}
-                      </strong>
-                      <span className="muted tabular">{formatIstTime(ev.at)} IST</span>
+                {events.map((ev, idx) => {
+                  const summary = formatEventSummary(ev, totalPeople, siteLabels);
+                  return (
+                    <div
+                      key={`${ev.at}-${idx}`}
+                      style={{
+                        borderBottom: '1px solid var(--border)',
+                        paddingBottom: 10,
+                      }}
+                    >
+                      <div className="row-between">
+                        <strong>{summary.title}</strong>
+                        <span className="meta-sm tabular">{formatIstTime(ev.at)} IST</span>
+                      </div>
+                      {summary.detail && <div className="muted">{summary.detail}</div>}
                     </div>
-                    <div className="muted">
-                      {ev.from ?? 'none'} → {ev.to}
-                    </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </section>
         </div>
 
+        {/* Right Rail: Secondary Controls */}
         <aside className="panel stack-md">
-          <h2 style={{ margin: 0, fontSize: '1.125rem' }}>Case controls</h2>
-          <div className="muted tabular">
-            Version {caseData.version} · Updated {formatIstTime(caseData.updatedAt)} IST
+          <h2 className="section-title">Case details</h2>
+          <div className="stack-xs muted tabular">
+            <div>Reference: {caseData.id}</div>
+            <div>Consent recorded: {formatIstTime(caseData.consentAt)} IST</div>
+            <div>Last update: {formatIstTime(caseData.updatedAt)} IST</div>
           </div>
 
           {(canVolunteerCancel || canCoordinatorCancel) && (
-            <div className="stack-sm">
-              <div className="field">
-                <label htmlFor="cancel-reason">Close / cancel reason</label>
-                <select
-                  id="cancel-reason"
-                  className="select"
-                  value={cancelReason}
-                  onChange={(e) => setCancelReason(e.target.value as CancelReasonCode)}
+            <div style={{ borderTop: '1px solid var(--border)', paddingTop: 14 }} className="stack-sm">
+              {!showCancelFlow ? (
+                <button
+                  type="button"
+                  className="btn btn-danger-outline btn-sm"
+                  onClick={() => setShowCancelFlow(true)}
                 >
-                  <option value="CONSENT_WITHDRAWN">Consent withdrawn</option>
-                  <option value="OTHER_SUPPORT">Found other support</option>
-                  <option value="DECLINED">Group declined</option>
-                </select>
-              </div>
-              {(caseData.status === 'EN_ROUTE' || caseData.status === 'REVIEW') && (
-                <label className="checkbox-row">
-                  <input
-                    type="checkbox"
-                    checked={followUpConfirmed}
-                    onChange={(e) => setFollowUpConfirmed(e.target.checked)}
-                  />
-                  <span>Human follow-up confirmed</span>
-                </label>
+                  Close or cancel case
+                </button>
+              ) : (
+                <div className="panel-subtle stack-sm" style={{ borderColor: 'var(--red-border)' }}>
+                  <strong style={{ color: 'var(--red)' }}>Close or cancel this case</strong>
+                  <p className="meta-sm" style={{ margin: 0 }}>
+                    {caseData.status === 'HELD' || caseData.status === 'EN_ROUTE'
+                      ? `This will permanently close the case and release ${totalPeople} held ${
+                          totalPeople === 1 ? 'space' : 'spaces'
+                        } at ${targetSiteName}.`
+                      : 'This will permanently close the case and remove it from the active queue.'}
+                  </p>
+                  <div className="field">
+                    <label htmlFor="cancel-reason">Reason (required)</label>
+                    <select
+                      id="cancel-reason"
+                      className="select"
+                      value={cancelReason}
+                      onChange={(e) => setCancelReason(e.target.value as CancelReasonCode | '')}
+                    >
+                      <option value="">Select a reason...</option>
+                      <option value="CONSENT_WITHDRAWN">Group withdrew consent</option>
+                      <option value="OTHER_SUPPORT">Found other support</option>
+                      <option value="DECLINED">Group declined shelter</option>
+                    </select>
+                  </div>
+                  {(caseData.status === 'EN_ROUTE' || caseData.status === 'REVIEW') && (
+                    <label className="checkbox-row">
+                      <input
+                        type="checkbox"
+                        checked={followUpConfirmed}
+                        onChange={(e) => setFollowUpConfirmed(e.target.checked)}
+                      />
+                      <span>Human follow-up confirmed</span>
+                    </label>
+                  )}
+                  <div className="row-gap">
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      onClick={() => {
+                        setShowCancelFlow(false);
+                        setCancelReason('');
+                        setFollowUpConfirmed(false);
+                      }}
+                    >
+                      Keep case open
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-danger btn-sm"
+                      disabled={
+                        offline ||
+                        busy ||
+                        !cancelReason ||
+                        ((caseData.status === 'EN_ROUTE' || caseData.status === 'REVIEW') &&
+                          !followUpConfirmed)
+                      }
+                      onClick={() =>
+                        runAction('Case closed.', async (key) => {
+                          await api.cancelCase(
+                            caseData.id,
+                            {
+                              caseVersion: caseData.version,
+                              reasonCode: cancelReason as CancelReasonCode,
+                              followUpConfirmed,
+                            },
+                            key
+                          );
+                        })
+                      }
+                    >
+                      Confirm close
+                    </button>
+                  </div>
+                </div>
               )}
-              <button
-                type="button"
-                className="btn btn-danger"
-                disabled={
-                  offline ||
-                  busy ||
-                  ((caseData.status === 'EN_ROUTE' || caseData.status === 'REVIEW') &&
-                    !followUpConfirmed)
-                }
-                onClick={() =>
-                  runAction('Case cancelled.', async (key) => {
-                    await api.cancelCase(
-                      caseData.id,
-                      {
-                        caseVersion: caseData.version,
-                        reasonCode: cancelReason,
-                        followUpConfirmed,
-                      },
-                      key
-                    );
-                  })
-                }
-              >
-                Cancel case
-              </button>
             </div>
           )}
         </aside>

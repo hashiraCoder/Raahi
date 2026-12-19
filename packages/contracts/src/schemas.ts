@@ -88,6 +88,7 @@ export const CaseSchema = z
     holdId: idString.optional(),
     expiresAt: isoDateTime.optional(),
     followUpAt: isoDateTime.optional(),
+    requestedAt: isoDateTime.optional(),
   })
   .strict();
 export type Case = z.infer<typeof CaseSchema>;
@@ -144,6 +145,7 @@ export const EventSchema = z
     reasonCode: z.string().min(1).max(128).optional(),
     from: CaseStatusSchema.nullable(),
     to: CaseStatusSchema,
+    shelterId: idString.optional(),
   })
   .strict();
 export type CaseEvent = z.infer<typeof EventSchema>;

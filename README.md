@@ -119,9 +119,48 @@ All checks below were executed on **19 December 2026** against the implemented c
 | Reference Domain Oracle | `cd Raahi_Antigravity_SDLC/Raahi && node --test reference/domain.test.mjs` | **12/12 passed** |
 | Typecheck & Lint | `npm run typecheck && npm run lint` | **0 errors** across all workspaces |
 | Production Build | `npm run build` | **Succeeded** (`contracts`, `domain`, `api`, `web`) |
-| Unit, Contract & API Suite | `npm test` | **20/20 passed** (10 domain, 4 contract schemas, 6 API/AI tests) |
-| DynamoDB Local Integration | `npm run test:integration` | **1/1 passed** (2 API instances, 20 parallel accepts → **1 hold + 19 conflicts**, idempotency replay & `KEY_REUSED`, revoke D → rematch E → admit) |
-| Playwright E2E Workflow | `npm run test:e2e` | **1/1 passed** (`10.3s`, 4 isolated browser contexts including `360×800` mobile overflow check, full intake → revoke → rematch → depart → admit) |
+| Unit, Contract & API Suite | `npm test` | **23/23 passed** (12 domain, 4 contract schemas, 7 API/AI tests including 100-contender race: **1 hold + 99 conflicts**) |
+| DynamoDB Local Integration | `npm run test:integration` | Previously passed against `amazon/dynamodb-local:2.5.3` (20 parallel accepts → 1 hold + 19 conflicts); requires Docker Desktop running |
+| Playwright E2E Workflow | `npm run test:e2e` | **1/1 passed** (`4` isolated browser contexts across `360×800`, `390×844`, `768×1024`, `1366×768`, `1440×900`, full intake → revoke D → rematch E → depart → admit) |
+
+> **AWS Service Boundary Note:** The application uses AWS SDK v3 (`@aws-sdk/client-dynamodb`, `@aws-sdk/lib-dynamodb`, `@aws-sdk/client-bedrock-runtime`). Local verification uses `amazon/dynamodb-local:2.5.3` (when Docker Desktop is running) or `STORAGE_ADAPTER=memory` for offline UI/E2E testing, and `AI_MODE=off` by default. `infra/template.yaml` provides a reviewable CloudFormation/SAM table definition; no paid cloud resources are provisioned.
+
+---
+
+## Rehearsal Runbook (Windows PowerShell)
+
+### Option A: With DynamoDB Local (Docker Desktop running)
+```powershell
+npm run db:up
+npm run build
+npm run db:migrate
+npm run db:reset
+npm start
+```
+
+### Option B: Standalone Memory Mode (No Docker required)
+```powershell
+$env:STORAGE_ADAPTER="memory"; $env:AI_MODE="off"; npm run build; npm start
+```
+
+### Four-Session Browser Setup (Pre-login before recording)
+Open 4 separate browser profiles / incognito windows at `http://127.0.0.1:3001`:
+1. **Volunteer** (`volunteer`) → `/report`
+2. **Coordinator** (`coordinator`) → `/desk`
+3. **Operator D** (`operator_d`) → `/operator` (`D · Dawn`, starts `7 occupied / 10 capacity`, `3 free`)
+4. **Operator E** (`operator_e`) → `/operator` (`E · Elm`, starts `6 occupied / 16 capacity`, `10 free`)
+
+---
+
+## 2:50 Demo Narration & Shot List
+- **0:00–0:15 (Hook):** Show Coordinator Desk + SVG distance diagram. *"The nearest shelter is 300 metres away. It cannot take children. Where can this family of three stay together tonight?"*
+- **0:15–0:35 (Volunteer Intake, Mobile 360px):** Switch to Volunteer window. Click **Use example** (`Kashmere Gate par ek maa aur do bachche hain`), verify `1 adult · 2 children`, `Keep all 3 together`, check explicit consent, click **Send to coordinator**.
+- **0:35–1:00 (Five-Way Comparison):** Switch to Coordinator Desk → open case. Show `A · Arcade` (Adults only, stale counts hidden), `B · Birch` (Only 2 free), `C · Courtyard` (Report outdated · verify first), `D · Dawn` (Recommended, 3 of 10 free), `E · Elm` (Backup, 10 of 16 free). Click **Request 3 spaces** on **D · Dawn**.
+- **1:00–1:22 (Dawn Acceptance):** Switch to Operator D. Check **Current headcount checked: 3 free spaces available**, click **Confirm 3 spaces for 15 min**. Show segmented bar: `Occupied: 7 · Reserved: 3 · Free: 0`.
+- **1:22–1:50 (Withdrawal & Recovery):** On Operator D, select `Facility issue (releases 3 & pauses intake)` and click **Withdraw confirmation**. Show `× Intake paused` and `Reserved: 0 · Free: 3`. Switch to Coordinator: show amber banner (*D · Dawn withdrew its confirmation. All 3 spaces were released*) and **E · Elm** automatically promoted as recommended match. Click **Request 3 spaces** on **E · Elm**.
+- **1:50–2:18 (Elm Confirmation, Departure & Arrival):** Switch to Operator E → check headcount → **Confirm 3 spaces for 15 min**. Switch to Coordinator → check consent & destination → **Record departure** (`In transit to E · Elm`). Switch to Operator E → click **Confirm arrival (3)** → `Occupied: 9 · Reserved: 0 · Free: 7`.
+- **2:18–2:43 (AWS Evidence & Concurrency Proof):** Show terminal running `npm test` (highlighting the **100-contender race**: `1 hold + 99 conflicts`) and `dynamodb.ts` `TransactWriteCommand` conditional write.
+- **2:43–2:50 (Final Receipt & Scope):** Switch to Coordinator receipt (`Arrival confirmed at E · Elm · 3 people admitted`) and factual timeline, noting the persistent **Training demo · Simulated cases · No emergency response** strip.
 
 ---
 
