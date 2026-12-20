@@ -15,7 +15,7 @@
 Public shelter summaries (such as the [DUSIB Delhi shelter occupancy report](https://www.delhishelterboard.in/occupancy-report/), which on 19 Dec 2026 at 11:07 IST listed 383 locations with 201 reporting) publish aggregate nightly counts—not confirmed reservations for a specific group. A published headcount alone cannot guarantee that a shelter is currently accepting families, has step-free access, or can hold space long enough for an outreach team to travel there.
 
 Raahi models the **human-confirmed coordination loop** from volunteer intake to operator-verified arrival:
-1. **Volunteer** records an anonymized group (`adults`, `children`, `stepFree`, coarse `zone`) only after explicit consent—with optional Hindi/Hinglish note prefill (`AI_MODE=bedrock` or `Manual mode`).
+1. **Volunteer** records an anonymized group (`adults`, `children`, `stepFree`, coarse `zone`) only after explicit consent—with optional English/Hindi/Hinglish note prefill (`AI_PROVIDER=groq` with `openai/gpt-oss-120b`, `AI_PROVIDER=bedrock` future option, or `AI_PROVIDER=manual`).
 2. **Coordinator** reviews deterministic candidate rankings (`REQUESTABLE` → `UNVERIFIED` → `EXCLUDED` with explicit reasons) and requests one shelter.
 3. **Shelter Operator** verifies physical headcount and creates a time-bounded **15-minute hold** (`TransactWriteCommand` atomic reservation).
 4. **Failure & Replanning:** If the shelter revokes capacity before departure, the case reopens, the affected shelter is paused for review, and the coordinator rematches to an alternative shelter (**E · Elm**). If revoked en route, the case enters `REVIEW` and blocks rematching until human contact is confirmed.
@@ -31,18 +31,25 @@ flowchart LR
   Api --> Domain["Pure Domain Engine (packages/domain)"]
   Api -->|AWS SDK v3 TransactWriteCommand / Query / Get / Put| Ddb["Amazon DynamoDB / DynamoDB Local"]
   Worker["60s Expiry Sweep Worker"] --> Ddb
-  Api -.->|"Optional read-only (AI_MODE=bedrock)"| Bedrock["Amazon Bedrock ConverseCommand"]
+  Api -.->|"AI_PROVIDER=groq (default demo)"| Strands["AWS Strands Agents SDK (@strands-agents/sdk)"]
+  Strands -.->|"OpenAIModel (https://api.groq.com/openai/v1)"| Groq["Groq Inference (openai/gpt-oss-120b)"]
+  Api -.->|"AI_PROVIDER=bedrock (optional future)"| Bedrock["Amazon Bedrock ConverseCommand"]
 ```
 
-### Exact AWS SDK v3 Operations
+### Exact AWS & AI Integration
 - **Amazon DynamoDB** (`@aws-sdk/client-dynamodb`, `@aws-sdk/lib-dynamodb`):
   - `CreateTableCommand` / `DescribeTableCommand` ([migrate.ts](apps/api/src/scripts/migrate.ts)) for single-table setup (`PK`, `SK`, `GSI1` for case/site lists, `GSI2` for held-expiry sweeps, `PAY_PER_REQUEST`, TTL enabled).
   - `TransactWriteCommand` ([dynamodb.ts](apps/api/src/storage/dynamodb.ts)) with `ConditionExpression` checks (`#version`, `#status`, `occupied`, `reserved`, `accepting`, `#capacity >= :minCap`) to prevent oversubscription across concurrent API instances, plus atomic event-log and `Idempotency-Key` receipt writes.
   - `GetCommand` (`ConsistentRead: true`), `PutCommand`, `QueryCommand`, `DeleteCommand`.
-  - Reviewable IaC template in [infra/template.yaml](infra/template.yaml) (not provisioned automatically).
+  - Reviewable IaC template in [infra/template.yaml](infra/template.yaml) (not provisioned automatically). Local runs use `amazon/dynamodb-local:2.5.3` (`DYNAMODB_ENDPOINT=http://127.0.0.1:8000`) or `STORAGE_ADAPTER=memory`.
+- **AWS Strands Agents + Groq Inference** (`@strands-agents/sdk`, `openai`):
+  - **Agent Orchestration (`AI_PROVIDER=groq`, configured demo provider):** Uses `Agent`, `tool`, and `OpenAIModel` (`api: 'chat'`) from `@strands-agents/sdk` pointed at Groq's OpenAI-compatible endpoint (`https://api.groq.com/openai/v1`, model `openai/gpt-oss-120b`, fallback model `openai/gpt-oss-20b`).
+  - **5 Bounded Read-Only Tools:** `getCaseRequirements`, `getShelterCandidates`, `checkReportFreshness`, `explainCandidate`, and `findEligibleAlternatives` — all backed by deterministic `@raahi/domain` functions (`rankCandidates`, `isSiteFresh`, `available`, `groupSize`). The agent never mutates state or reserves beds.
+  - **Multilingual Intake Extraction:** Strict JSON-schema structured outputs (`ExtractionSchema`) supporting English, Hindi, and Hinglish with PII redaction (`redactPii`) and server-side Zod validation.
+  - **Free-Tier Quota Management:** Max 1 in-flight AI request per case/site revision, revision-keyed response caching, user-triggered rechecks only (zero AI calls on polling or keystrokes), configurable timeout (`AI_TIMEOUT_MS`), and graceful HTTP 429 / missing-key manual fallback.
 - **Amazon Bedrock** (`@aws-sdk/client-bedrock-runtime`):
-  - Optional `ConverseCommand` ([service.ts](apps/api/src/ai/service.ts)) for Hindi/Hinglish intake extraction (`extraction.schema.json`) and a read-only, 3-tool-call-budget coordinator assistant.
-  - **Manual mode (`AI_MODE=off`, default):** The complete coordination workflow operates deterministically without any model dependency.
+  - Preserved as an optional future provider (`AI_PROVIDER=bedrock`, `ConverseCommand` in [service.ts](apps/api/src/ai/service.ts)) while AWS account Bedrock verification is pending.
+- **Manual Mode (`AI_PROVIDER=manual`):** The complete coordination workflow operates deterministically without any model dependency or AI credentials.
 
 ---
 
@@ -61,7 +68,7 @@ flowchart LR
 ├── tests/
 │   ├── integration/         # Multi-instance DynamoDB Local concurrency & idempotency tests
 │   └── e2e/                 # Playwright multi-browser end-to-end rescue workflow test
-├── Raahi_Antigravity_SDLC/  # Versioned SDLC specs, OpenAPI contract, reference oracle & PROGRESS.md
+├── Raahi_SDLC/              # Versioned SDLC specs, OpenAPI contract, reference oracle & PROGRESS.md
 ├── .env.example             # Environment configuration template (no secrets)
 └── playwright.config.ts     # Playwright test runner config
 ```
@@ -119,11 +126,11 @@ All checks below were executed on **19 December 2026** against the implemented c
 | Reference Domain Oracle | `cd Raahi_Antigravity_SDLC/Raahi && node --test reference/domain.test.mjs` | **12/12 passed** |
 | Typecheck & Lint | `npm run typecheck && npm run lint` | **0 errors** across all workspaces |
 | Production Build | `npm run build` | **Succeeded** (`contracts`, `domain`, `api`, `web`) |
-| Unit, Contract & API Suite | `npm test` | **23/23 passed** (12 domain, 4 contract schemas, 7 API/AI tests including 100-contender race: **1 hold + 99 conflicts**) |
+| Unit, Contract & API Suite | `npm test` | **29/29 passed** (12 domain, 4 contract schemas, 13 API/AI/Strands tests including 100-contender race: **1 hold + 99 conflicts**) |
 | DynamoDB Local Integration | `npm run test:integration` | Previously passed against `amazon/dynamodb-local:2.5.3` (20 parallel accepts → 1 hold + 19 conflicts); requires Docker Desktop running |
 | Playwright E2E Workflow | `npm run test:e2e` | **1/1 passed** (`4` isolated browser contexts across `360×800`, `390×844`, `768×1024`, `1366×768`, `1440×900`, full intake → revoke D → rematch E → depart → admit) |
 
-> **AWS Service Boundary Note:** The application uses AWS SDK v3 (`@aws-sdk/client-dynamodb`, `@aws-sdk/lib-dynamodb`, `@aws-sdk/client-bedrock-runtime`). Local verification uses `amazon/dynamodb-local:2.5.3` (when Docker Desktop is running) or `STORAGE_ADAPTER=memory` for offline UI/E2E testing, and `AI_MODE=off` by default. `infra/template.yaml` provides a reviewable CloudFormation/SAM table definition; no paid cloud resources are provisioned.
+> **AWS Service Boundary Note:** The application uses AWS SDK v3 (`@aws-sdk/client-dynamodb`, `@aws-sdk/lib-dynamodb`, `@aws-sdk/client-bedrock-runtime`) and AWS Strands Agents (`@strands-agents/sdk`). Local verification uses `amazon/dynamodb-local:2.5.3` (when Docker Desktop is running) or `STORAGE_ADAPTER=memory` for offline UI/E2E testing, and `AI_PROVIDER=groq` (falling back gracefully to manual mode when `GROQ_API_KEY` is unset). `infra/template.yaml` provides a reviewable CloudFormation/SAM table definition; no paid cloud resources are provisioned.
 
 ---
 
