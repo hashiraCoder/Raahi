@@ -1,6 +1,6 @@
 import { createApp } from './app.js';
 import { loadConfig } from './config.js';
-import { loadShiftedDemoSites } from './scripts/seed.js';
+import { loadMultiZoneSyntheticSites } from './scripts/seed.js';
 import { startExpiryWorker } from './worker/expirer.js';
 
 async function main() {
@@ -8,7 +8,7 @@ async function main() {
   const { app, repo, ai } = await createApp(config);
 
   if (repo.name === 'memory') {
-    await repo.seedDemoData(loadShiftedDemoSites(), true);
+    await repo.seedDemoData(loadMultiZoneSyntheticSites(), true);
   }
 
   const stopWorker = startExpiryWorker(repo, 60_000);
