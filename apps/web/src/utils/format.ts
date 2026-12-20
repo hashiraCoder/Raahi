@@ -1,4 +1,4 @@
-import type { Case, CaseEvent, CaseStatus, Site } from '@raahi/contracts';
+import { SUPPORTED_ZONES, type Case, type CaseEvent, type CaseStatus, type Site } from '@raahi/contracts';
 import { isSiteFresh } from '@raahi/domain';
 
 export function formatIstTime(iso: string | null | undefined): string {
@@ -60,8 +60,8 @@ export function formatCountdown(expiresAt: string | undefined, nowMs: number): s
 }
 
 export function formatZone(zone: string): string {
-  if (zone === 'KASHMERE_GATE') return 'Kashmere Gate';
-  return zone;
+  const found = SUPPORTED_ZONES.find((z) => z.id === zone);
+  return found ? found.label : zone;
 }
 
 export function formatDistance(distanceM: number): string {
