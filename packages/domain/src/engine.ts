@@ -1,7 +1,8 @@
-import type { Candidate, CandidateReason, Site } from '@raahi/contracts';
+import type { Candidate, CandidateReason, Site, Zone } from '@raahi/contracts';
 import { DomainError } from './errors.js';
 
 export interface GroupRequirements {
+  zone?: Zone;
   adults: number;
   children: number;
   stepFree: boolean;
@@ -77,7 +78,10 @@ export function rankCandidates(
   nowIso: string,
   freshMinutes = 30
 ): Candidate[] {
-  return sites
+  const zoneFiltered = group.zone
+    ? sites.filter((site) => (site.zone ?? 'KASHMERE_GATE') === group.zone)
+    : sites;
+  return zoneFiltered
     .map((site) => ({
       site,
       reason: evaluateCandidate(group, site, nowIso, freshMinutes),
