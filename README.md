@@ -5,7 +5,7 @@
 > **Training Demo Notice:** All cases, shelters (`A–E`), headcounts, and user accounts in this repository are **synthetic demonstration fixtures**. Raahi has **no government control-room integration**, **no live DUSIB feed**, and **no emergency dispatch capability**.
 
 - **Event:** AWS Winter Hacks 2026
-- **Demo Video (3 min):** `[Add unlisted/public YouTube link before submission]`
+- **Demo Video (3 min):** [Watch on YouTube](https://youtu.be/I3eONT_DYUg?si=FlixJL0g3oeSinRN)
 - **Implementation Date:** 19 December 2026
 - **Owner:** Shivam Kumar
 
@@ -116,13 +116,13 @@ npm run db:seed
   - **Domain + Trusted TLS on EC2:** Point a domain to the EC2 instance and run Caddy with [infra/Caddyfile](infra/Caddyfile) (`RAAHI_DOMAIN=your-domain.example.com caddy run --config infra/Caddyfile`). Express is configured with `app.set('trust proxy', 1)` so `Secure` cookies and same-origin checks work behind TLS-terminating proxies.
 
 ### Synthetic Demo Accounts
-Usernames (passwords configured in `.env.local` / `.env.example`):
-| Role | Username | Scope |
-|---|---|---|
-| Volunteer | `volunteer` | Record consented intake (`/report`), view own cases (`/my-cases`) |
-| Coordinator | `coordinator` | Triage queue (`/desk`), rank candidates, request/depart/acknowledge (`/cases/:id`) |
-| Operator (D) | `operator_d` | Manage `D · Dawn` (`/operator`): headcount, accept/decline, revoke, admit |
-| Operator (E) | `operator_e` | Manage `E · Elm` (`/operator`): headcount, accept/decline, revoke, admit |
+Default synthetic credentials (configured in `.env.example` and overridable in `.env.local`):
+| Role | Username | Default Password | Scope |
+|---|---|---|---|
+| Volunteer | `volunteer` | `demo-volunteer-2026` | Record consented intake (`/report`), view own cases (`/my-cases`) |
+| Coordinator | `coordinator` | `demo-coordinator-2026` | Triage queue (`/desk`), rank candidates, request/depart/acknowledge (`/cases/:id`) |
+| Operator (D) | `operator_d` | `demo-operator-d-2026` | Manage `D · Dawn` (`/operator`): headcount, accept/decline, revoke, admit |
+| Operator (E) | `operator_e` | `demo-operator-e-2026` | Manage `E · Elm` (`/operator`): headcount, accept/decline, revoke, admit |
 
 ---
 
@@ -180,7 +180,7 @@ Open 4 separate browser profiles / incognito windows at `http://127.0.0.1:3001`:
 ---
 
 ## Operational Limits & Pilot Readiness
-This hackathon release is a **local engineering prototype** using synthetic data. Before any real-world pilot, the following gates ([07_RELEASE.md](Raahi_Antigravity_SDLC/Raahi/docs/07_RELEASE.md)) must be completed with shelter partners:
+This hackathon release is a **local engineering prototype** using synthetic data. Before any real-world pilot, the following gates ([07_RELEASE.md](Raahi_SDLC/Raahi/docs/07_RELEASE.md)) must be completed with shelter partners:
 - Replace synthetic demo logins with partner-managed SSO and MFA.
 - Agree on hold durations, walk-in reconciliation, checkout workflows, and staffed operating hours.
 - Complete safeguarding, privacy/retention review, durable alerting, and backup/restore testing.
@@ -190,12 +190,6 @@ This hackathon release is a **local engineering prototype** using synthetic data
 ## Sources, Credits & AI Tooling Disclosure
 - **Public Context:** [DUSIB Occupancy Report](https://www.delhishelterboard.in/occupancy-report/), [DUSIB Winter Action Plan 2026–27](https://delhishelterboard.in/main/wp-content/uploads/2026/11/D-636-Winter-Action-Plan-2026-27.pdf), and [DUSIB Shelter Resources](https://delhishelterboard.in/main/?page_id=3346).
 - **Dependencies:** Node.js, TypeScript, React, Vite, React Router, Express, Zod, `scrypt-js`, AWS SDK v3 (`@aws-sdk/client-dynamodb`, `@aws-sdk/lib-dynamodb`, `@aws-sdk/client-bedrock-runtime`), Playwright, Docker (`amazon/dynamodb-local:2.5.3`).
-- **AI Coding Tools:** Antigravity was used to implement the monorepo, DynamoDB transactional adapter, React UI, and automated test suites from the workspace SDLC specifications.
 
 ---
 
-## Pre-Publish Checklist (Before Making Repo Public)
-- [ ] Confirm `.env.local` is **not** tracked (`git status` / `git ls-files`).
-- [ ] Run a secret scan across git history before pushing to a public repository.
-- [ ] Record the ≤3-minute demo video and paste the YouTube link at the top of this `README.md`.
-- [ ] Verify the public repository and video link work when signed out before submitting.
