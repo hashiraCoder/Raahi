@@ -32,7 +32,7 @@ import {
   revokeHold,
   withdrawRequest,
 } from '@raahi/domain';
-import type { AiService } from '../ai/service.js';
+import { AiServiceError, type AiService } from '../ai/service.js';
 import type { UserDirectory } from '../auth/users.js';
 import type { AppConfig } from '../config.js';
 import {
@@ -228,6 +228,10 @@ export function createApiRouter(deps: {
           next(err);
           return;
         }
+        if (err instanceof AiServiceError && err.code === 'RATE_LIMITED') {
+          sendError(res, 429, 'RATE_LIMITED', 'Drafting assistant rate-limited; use manual form', req.requestId);
+          return;
+        }
         sendError(res, 503, 'AI_UNAVAILABLE', 'Drafting assistant unavailable; use manual form', req.requestId);
       }
     }
@@ -393,14 +397,29 @@ export function createApiRouter(deps: {
           sendError(res, 404, 'NOT_FOUND', 'Case not found', req.requestId);
           return;
         }
-        const current = await expireIfDue(repo, found, getNow(), req.requestId);
+        const nowIso = getNow();
+        const current = await expireIfDue(repo, found, nowIso, req.requestId);
         if (current.version !== caseVersion) {
           sendError(res, 409, 'STALE_VERSION', 'Case version changed; refresh candidates', req.requestId);
           return;
         }
-        const sitesPage = await repo.listSites();
-        const ranked = rankCandidates(current, sitesPage.items, getNow(), config.freshMinutes);
-        const suggestion = await ai.suggestCandidate(current, ranked);
+        const [sitesPage, eventsPage] = await Promise.all([
+          repo.listSites(),
+          repo.listCaseEvents(caseId),
+        ]);
+        const rejectedSiteIds = Array.from(
+          new Set(
+            eventsPage.items
+              .filter((e) => (e.action === 'decline' || e.action === 'revoke') && Boolean(e.shelterId))
+              .map((e) => e.shelterId!)
+          )
+        );
+        const ranked = rankCandidates(current, sitesPage.items, nowIso, config.freshMinutes);
+        const suggestion = await ai.suggestCandidate(current, ranked, {
+          nowIso,
+          freshMinutes: config.freshMinutes,
+          rejectedSiteIds,
+        });
         res.json(suggestion);
       } catch (err) {
         next(err);
