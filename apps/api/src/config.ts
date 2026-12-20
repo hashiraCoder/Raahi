@@ -2,13 +2,19 @@ import dotenv from 'dotenv';
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 
-const envLocalPath = resolve(process.cwd(), '.env.local');
-const rootEnvLocalPath = resolve(process.cwd(), '../../.env.local');
-if (existsSync(envLocalPath)) {
-  dotenv.config({ path: envLocalPath });
-} else if (existsSync(rootEnvLocalPath)) {
-  dotenv.config({ path: rootEnvLocalPath });
+const envPaths = [
+  resolve(process.cwd(), '.env.local'),
+  resolve(process.cwd(), '../../.env.local'),
+  resolve(process.cwd(), '.env'),
+  resolve(process.cwd(), '../../.env'),
+];
+for (const p of envPaths) {
+  if (existsSync(p)) {
+    dotenv.config({ path: p });
+  }
 }
+
+export type AiProvider = 'groq' | 'bedrock' | 'manual';
 
 export interface AppConfig {
   appMode: 'demo';
@@ -24,8 +30,24 @@ export interface AppConfig {
   tableName: string;
   dynamodbEndpoint?: string;
   aiMode: 'off' | 'bedrock';
+  aiProvider: AiProvider;
   bedrockModelId: string;
+  groqApiKey?: string;
+  groqBaseUrl: string;
+  groqModel: string;
+  groqFallbackModel: string;
+  aiTimeoutMs: number;
   tenantId: string;
+}
+
+function resolveAiProvider(env: Record<string, string | undefined>): AiProvider {
+  const rawProvider = env.AI_PROVIDER?.trim().toLowerCase();
+  if (rawProvider === 'groq' || rawProvider === 'bedrock' || rawProvider === 'manual') {
+    return rawProvider;
+  }
+  const rawMode = env.AI_MODE?.trim().toLowerCase();
+  if (rawMode === 'bedrock') return 'bedrock';
+  return 'manual';
 }
 
 export function loadConfig(overrides: Partial<Record<string, string>> = {}): AppConfig {
@@ -43,7 +65,17 @@ export function loadConfig(overrides: Partial<Record<string, string>> = {}): App
   }
 
   const storageAdapter = env.STORAGE_ADAPTER === 'memory' ? 'memory' : 'dynamodb';
-  const aiMode = env.AI_MODE === 'bedrock' ? 'bedrock' : 'off';
+  const aiProvider =
+    overrides.AI_PROVIDER !== undefined
+      ? resolveAiProvider(env)
+      : overrides.AI_MODE !== undefined
+        ? overrides.AI_MODE === 'bedrock'
+          ? 'bedrock'
+          : 'manual'
+        : resolveAiProvider(env);
+  const aiMode = aiProvider === 'bedrock' ? 'bedrock' : 'off';
+  const parsedTimeout = Number(env.AI_TIMEOUT_MS || 10000);
+  const aiTimeoutMs = Number.isFinite(parsedTimeout) && parsedTimeout >= 1000 ? parsedTimeout : 10000;
 
   return {
     appMode: 'demo',
@@ -59,7 +91,13 @@ export function loadConfig(overrides: Partial<Record<string, string>> = {}): App
     tableName: env.TABLE_NAME ?? 'raahi_demo',
     dynamodbEndpoint: env.DYNAMODB_ENDPOINT ?? 'http://127.0.0.1:8000',
     aiMode,
+    aiProvider,
     bedrockModelId: env.BEDROCK_MODEL_ID ?? 'anthropic.claude-3-5-haiku-20241022-v1:0',
+    groqApiKey: env.GROQ_API_KEY?.trim() || undefined,
+    groqBaseUrl: env.GROQ_BASE_URL?.trim() || 'https://api.groq.com/openai/v1',
+    groqModel: env.GROQ_MODEL?.trim() || 'openai/gpt-oss-120b',
+    groqFallbackModel: env.GROQ_FALLBACK_MODEL?.trim() || 'openai/gpt-oss-20b',
+    aiTimeoutMs,
     tenantId: 'demo',
   };
 }
