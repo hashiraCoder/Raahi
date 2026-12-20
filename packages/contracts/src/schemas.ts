@@ -1,7 +1,67 @@
 import { z } from 'zod';
 
-export const ZoneSchema = z.enum(['KASHMERE_GATE']);
+export const ZoneSchema = z.enum([
+  'KASHMERE_GATE',
+  'ANAND_VIHAR',
+  'NEW_DELHI_STATION',
+  'SARAI_KALE_KHAN',
+  'DWARKA',
+  'ROHINI',
+  'CONNAUGHT_PLACE',
+]);
 export type Zone = z.infer<typeof ZoneSchema>;
+
+export interface ZoneMeta {
+  id: Zone;
+  label: string;
+  hindiLabel: string;
+  aliases: string[];
+}
+
+export const SUPPORTED_ZONES: readonly ZoneMeta[] = [
+  {
+    id: 'KASHMERE_GATE',
+    label: 'Kashmere Gate',
+    hindiLabel: 'कश्मीरी गेट',
+    aliases: ['kashmere gate', 'kashmiri gate', 'isbt kashmere gate', 'कश्मीरी गेट'],
+  },
+  {
+    id: 'ANAND_VIHAR',
+    label: 'Anand Vihar',
+    hindiLabel: 'आनंद विहार',
+    aliases: ['anand vihar', 'isbt anand vihar', 'आनंद विहार'],
+  },
+  {
+    id: 'NEW_DELHI_STATION',
+    label: 'New Delhi Railway Station',
+    hindiLabel: 'नई दिल्ली रेलवे स्टेशन',
+    aliases: ['new delhi railway station', 'new delhi station', 'ndls', 'paharganj', 'नई दिल्ली'],
+  },
+  {
+    id: 'SARAI_KALE_KHAN',
+    label: 'Sarai Kale Khan',
+    hindiLabel: 'सराय काले खान',
+    aliases: ['sarai kale khan', 'nizamuddin', 'सराय काले खान'],
+  },
+  {
+    id: 'DWARKA',
+    label: 'Dwarka',
+    hindiLabel: 'द्वारका',
+    aliases: ['dwarka', 'द्वारका'],
+  },
+  {
+    id: 'ROHINI',
+    label: 'Rohini',
+    hindiLabel: 'रोहिणी',
+    aliases: ['rohini', 'रोहिणी'],
+  },
+  {
+    id: 'CONNAUGHT_PLACE',
+    label: 'Connaught Place',
+    hindiLabel: 'कनॉट प्लेस',
+    aliases: ['connaught place', 'cp', 'rajiv chowk', 'कनॉट प्लेस'],
+  },
+] as const;
 
 export const RoleSchema = z.enum(['VOLUNTEER', 'COORDINATOR', 'OPERATOR', 'SYSTEM']);
 export type Role = z.infer<typeof RoleSchema>;
@@ -55,6 +115,7 @@ export const ExtractionSchema = z
     stepFree: z.boolean().nullable(),
     review: z.boolean(),
     questions: z.array(z.string().min(1).max(128)).max(4),
+    unsupportedLocation: z.string().min(1).max(128).nullable().optional(),
   })
   .strict();
 export type Extraction = z.infer<typeof ExtractionSchema>;
@@ -97,6 +158,7 @@ export const SiteSchema = z
   .object({
     id: idString,
     label: z.string().min(1).max(128),
+    zone: ZoneSchema.optional(),
     family: z.boolean(),
     stepFree: z.boolean(),
     accepting: z.boolean(),
