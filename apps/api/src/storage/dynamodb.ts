@@ -124,6 +124,7 @@ export class DynamoRepository implements RaahiRepository {
     return {
       id: item.id as string,
       label: item.label as string,
+      ...(typeof item.zone === 'string' ? { zone: item.zone as Site['zone'] } : {}),
       family: item.family as boolean,
       stepFree: item.stepFree as boolean,
       accepting: item.accepting as boolean,
