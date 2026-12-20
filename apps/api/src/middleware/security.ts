@@ -1,6 +1,5 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import type { NextFunction, Request, Response } from 'express';
-import type { ZodSchema } from 'zod';
 import { DomainError } from '@raahi/domain';
 import type { Role } from '@raahi/contracts';
 import type { AppConfig } from '../config.js';
@@ -150,7 +149,15 @@ export function requireIdempotencyKey() {
   };
 }
 
-export function validateBody<T>(schema: ZodSchema<T>) {
+export interface SafeParseSchema<T> {
+  safeParse(
+    data: unknown
+  ):
+    | { success: true; data: T }
+    | { success: false; error: { issues: Array<{ path: Array<string | number>; message: string }> } };
+}
+
+export function validateBody<T>(schema: SafeParseSchema<T>) {
   return (req: AuthenticatedRequest, res: Response, next: NextFunction): void => {
     const parsed = schema.safeParse(req.body);
     if (!parsed.success) {
