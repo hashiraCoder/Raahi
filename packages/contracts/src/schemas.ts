@@ -180,11 +180,44 @@ export const SuggestBodySchema = z
   .strict();
 export type SuggestBody = z.infer<typeof SuggestBodySchema>;
 
+export const AiProviderSchema = z.enum(['groq', 'bedrock', 'manual']);
+export type AiProvider = z.infer<typeof AiProviderSchema>;
+
+export const ToolCallTraceSchema = z
+  .object({
+    toolName: z.string().min(1).max(64),
+    durationMs: z.number().int().min(0),
+    summary: z.string().min(1).max(256),
+  })
+  .strict();
+export type ToolCallTrace = z.infer<typeof ToolCallTraceSchema>;
+
+export const CandidateExclusionSchema = z
+  .object({
+    siteId: idString,
+    label: z.string().min(1).max(128),
+    reason: CandidateReasonSchema,
+  })
+  .strict();
+export type CandidateExclusion = z.infer<typeof CandidateExclusionSchema>;
+
 export const SuggestResponseSchema = z
   .object({
     siteId: idString.nullable(),
     caseVersion: versionInt,
     reasons: z.array(z.string().min(1).max(128)),
+    provider: AiProviderSchema.optional(),
+    modelId: z.string().min(1).max(128).nullable().optional(),
+    orchestrator: z.enum(['strands-agents', 'bedrock-converse', 'deterministic']).optional(),
+    toolCalls: z.array(ToolCallTraceSchema).optional(),
+    latencyMs: z.number().int().min(0).optional(),
+    evaluatedAt: isoDateTime.optional(),
+    candidatesEvaluated: z.number().int().min(0).optional(),
+    exclusions: z.array(CandidateExclusionSchema).optional(),
+    explanation: z.string().min(1).max(600).optional(),
+    fallback: z.boolean().optional(),
+    fallbackReason: z.string().min(1).max(128).nullable().optional(),
+    cached: z.boolean().optional(),
   })
   .strict();
 export type SuggestResponse = z.infer<typeof SuggestResponseSchema>;
