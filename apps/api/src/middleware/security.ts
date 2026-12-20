@@ -53,14 +53,19 @@ export function attachRequestContext() {
     req.requestId = randomUUID();
     res.setHeader('X-Request-Id', req.requestId);
     res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Permissions-Policy', 'microphone=(self)');
     res.setHeader('Date', new Date().toUTCString());
     next();
   };
 }
 
 export function requireAllowedOrigin(config: AppConfig) {
+  const configuredOrigins = config.allowedOrigin
+    .split(',')
+    .map((o) => o.trim())
+    .filter(Boolean);
   const allowed = new Set([
-    config.allowedOrigin,
+    ...configuredOrigins,
     `http://127.0.0.1:${config.port}`,
     `http://localhost:${config.port}`,
     'http://localhost:5173',
@@ -68,7 +73,9 @@ export function requireAllowedOrigin(config: AppConfig) {
   ]);
   return (req: AuthenticatedRequest, res: Response, next: NextFunction): void => {
     const origin = req.headers.origin;
-    if (origin && !allowed.has(origin)) {
+    const host = req.get('host');
+    const sameOrigin = host ? `${req.protocol}://${host}` : null;
+    if (origin && !allowed.has(origin) && origin !== sameOrigin) {
       sendError(res, 403, 'FORBIDDEN_ORIGIN', 'Origin not permitted', req.requestId);
       return;
     }

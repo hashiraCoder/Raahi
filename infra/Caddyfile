@@ -1,0 +1,6 @@
+# Optional HTTPS reverse proxy for EC2 when a domain name points to the instance.
+# Replace {$RAAHI_DOMAIN} with your domain (e.g. raahi.example.com).
+# Caddy automatically provisions and renews a trusted Let's Encrypt TLS certificate.
+{$RAAHI_DOMAIN} {
+  reverse_proxy 127.0.0.1:3001
+}

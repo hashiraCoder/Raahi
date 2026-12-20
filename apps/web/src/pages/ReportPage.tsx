@@ -12,7 +12,20 @@ type VoiceState =
   | 'reviewing'
   | 'error'
   | 'denied'
+  | 'insecure'
+  | 'no_microphone'
+  | 'service_not_allowed'
   | 'unsupported';
+
+const VOICE_ERROR_MESSAGES = {
+  INSECURE_CONTEXT: 'Voice input requires HTTPS or localhost.',
+  PERMISSION_DENIED: 'Allow microphone access in your browser settings.',
+  UNSUPPORTED_BROWSER: 'Voice recognition is unavailable in this browser.',
+  NO_MICROPHONE: 'No microphone was detected.',
+  NO_SPEECH: 'No speech detected. Please try again.',
+  NETWORK_ERROR: 'Speech recognition service is unavailable.',
+  SERVICE_NOT_ALLOWED: 'Speech recognition is unavailable for this browser or configuration.',
+} as const;
 type FieldName = 'zone' | 'adults' | 'children' | 'stepFree';
 type UiLang = 'en' | 'hi';
 
@@ -113,18 +126,19 @@ const COPY = {
 export function ReportPage({ onAnnounce }: { onAnnounce: (msg: string) => void }) {
   const navigate = useNavigate();
   const speechCtor = useMemo(() => getSpeechRecognitionCtor(), []);
-  const voiceSupported = speechCtor !== null;
+  const isSecure = typeof window !== 'undefined' ? window.isSecureContext : true;
+  const voiceAvailable = isSecure && speechCtor !== null;
 
   const [uiLang, setUiLang] = useState<UiLang>('en');
   const t = COPY[uiLang];
 
-  // Primary method: voice when supported, manual immediately when unsupported
-  const [method, setMethod] = useState<IntakeMethod>(() => (voiceSupported ? 'voice' : 'manual'));
+  // Primary method: voice when supported & secure context, manual immediately otherwise
+  const [method, setMethod] = useState<IntakeMethod>(() => (voiceAvailable ? 'voice' : 'manual'));
 
   // Voice recording state
   const [voiceLang, setVoiceLang] = useState<'hi-IN' | 'en-IN'>('hi-IN');
   const [voiceState, setVoiceState] = useState<VoiceState>(() =>
-    voiceSupported ? 'ready' : 'unsupported'
+    !isSecure ? 'insecure' : speechCtor === null ? 'unsupported' : 'ready'
   );
   const [transcript, setTranscript] = useState('');
   const [editingTranscript, setEditingTranscript] = useState(false);
@@ -243,12 +257,31 @@ export function ReportPage({ onAnnounce }: { onAnnounce: (msg: string) => void }
     }
   }
 
-  function startListening() {
-    if (!speechCtor) {
-      setVoiceState('unsupported');
-      setMethod('manual');
+  async function startListening() {
+    if (typeof window !== 'undefined' && !window.isSecureContext) {
+      setVoiceState('insecure');
+      setError(VOICE_ERROR_MESSAGES.INSECURE_CONTEXT);
       return;
     }
+    if (!speechCtor) {
+      setVoiceState('unsupported');
+      setError(VOICE_ERROR_MESSAGES.UNSUPPORTED_BROWSER);
+      return;
+    }
+
+    if (navigator.mediaDevices?.enumerateDevices) {
+      try {
+        const devices = await navigator.mediaDevices.enumerateDevices();
+        if (devices.length > 0 && !devices.some((d) => d.kind === 'audioinput')) {
+          setVoiceState('no_microphone');
+          setError(VOICE_ERROR_MESSAGES.NO_MICROPHONE);
+          return;
+        }
+      } catch {
+        // Ignore enumerateDevices errors and let SpeechRecognition handle device check
+      }
+    }
+
     setError(null);
     setTranscript('');
     transcriptRef.current = '';
@@ -271,12 +304,26 @@ export function ReportPage({ onAnnounce }: { onAnnounce: (msg: string) => void }
 
     rec.onerror = (ev) => {
       if (cancelledRef.current) return;
-      if (ev.error === 'not-allowed' || ev.error === 'service-not-allowed') {
-        setVoiceState('denied');
-        setError('Microphone permission denied. Allow microphone access or switch to manual entry.');
+      if (ev.error === 'not-allowed') {
+        if (typeof window !== 'undefined' && !window.isSecureContext) {
+          setVoiceState('insecure');
+          setError(VOICE_ERROR_MESSAGES.INSECURE_CONTEXT);
+        } else {
+          setVoiceState('denied');
+          setError(VOICE_ERROR_MESSAGES.PERMISSION_DENIED);
+        }
+      } else if (ev.error === 'service-not-allowed') {
+        setVoiceState('service_not_allowed');
+        setError(VOICE_ERROR_MESSAGES.SERVICE_NOT_ALLOWED);
+      } else if (ev.error === 'audio-capture') {
+        setVoiceState('no_microphone');
+        setError(VOICE_ERROR_MESSAGES.NO_MICROPHONE);
       } else if (ev.error === 'no-speech') {
         setVoiceState('error');
-        setError('No speech detected. Tap retry or switch to manual entry.');
+        setError(VOICE_ERROR_MESSAGES.NO_SPEECH);
+      } else if (ev.error === 'network') {
+        setVoiceState('error');
+        setError(VOICE_ERROR_MESSAGES.NETWORK_ERROR);
       } else {
         setVoiceState('error');
         setError(`Speech recognition error (${ev.error}). Switch to manual entry or retry.`);
@@ -296,7 +343,13 @@ export function ReportPage({ onAnnounce }: { onAnnounce: (msg: string) => void }
 
     recognitionRef.current = rec;
     setVoiceState('listening');
-    rec.start();
+    try {
+      rec.start();
+    } catch {
+      recognitionRef.current = null;
+      setVoiceState('error');
+      setError(VOICE_ERROR_MESSAGES.SERVICE_NOT_ALLOWED);
+    }
   }
 
   function stopListening() {
@@ -434,10 +487,13 @@ export function ReportPage({ onAnnounce }: { onAnnounce: (msg: string) => void }
           role="tab"
           aria-selected={method === 'voice'}
           className={`tab-btn ${method === 'voice' ? 'active' : ''}`}
-          disabled={!voiceSupported}
           onClick={() => switchMethod('voice')}
         >
-          {voiceSupported ? t.voiceTab : 'Voice (unsupported in browser)'}
+          {voiceAvailable
+            ? t.voiceTab
+            : !isSecure
+              ? 'Voice (requires HTTPS)'
+              : 'Voice (unsupported)'}
         </button>
         <button
           type="button"
@@ -460,14 +516,52 @@ export function ReportPage({ onAnnounce }: { onAnnounce: (msg: string) => void }
       </div>
 
       {error && (
-        <div className="banner banner-red" role="alert">
-          {error}
+        <div className="banner banner-red row-between" role="alert">
+          <span>{error}</span>
+          {method === 'voice' && (
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={() => switchMethod('manual')}
+            >
+              Switch to manual entry
+            </button>
+          )}
+        </div>
+      )}
+
+      {!isSecure && method === 'manual' && (
+        <div className="banner banner-amber" role="status">
+          {VOICE_ERROR_MESSAGES.INSECURE_CONTEXT} Manual entry and note extraction remain active.
         </div>
       )}
 
       {/* PRIMARY METHOD: Voice-assisted intake */}
       {method === 'voice' && !hasReviewCard && (
         <section className="panel stack-md">
+          {!isSecure ? (
+            <div className="banner banner-amber row-between" role="alert">
+              <span>{VOICE_ERROR_MESSAGES.INSECURE_CONTEXT}</span>
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                onClick={() => switchMethod('manual')}
+              >
+                Switch to manual entry
+              </button>
+            </div>
+          ) : !speechCtor ? (
+            <div className="banner banner-amber row-between" role="alert">
+              <span>{VOICE_ERROR_MESSAGES.UNSUPPORTED_BROWSER}</span>
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                onClick={() => switchMethod('manual')}
+              >
+                Switch to manual entry
+              </button>
+            </div>
+          ) : null}
           <div className="row-between">
             <div>
               <strong>Speak in Hindi or English (Hinglish supported)</strong>
@@ -501,8 +595,8 @@ export function ReportPage({ onAnnounce }: { onAnnounce: (msg: string) => void }
                 type="button"
                 className="btn btn-primary"
                 style={{ padding: '14px 24px', fontSize: '1rem' }}
-                disabled={extractBusy || !voiceSupported}
-                onClick={startListening}
+                disabled={extractBusy || !voiceAvailable}
+                onClick={() => void startListening()}
               >
                 {extractBusy ? 'Processing...' : t.startMic}
               </button>
@@ -522,8 +616,11 @@ export function ReportPage({ onAnnounce }: { onAnnounce: (msg: string) => void }
               </>
             )}
 
-            {(voiceState === 'error' || voiceState === 'denied') && (
-              <button type="button" className="btn btn-secondary" onClick={startListening}>
+            {(voiceState === 'error' ||
+              voiceState === 'denied' ||
+              voiceState === 'no_microphone' ||
+              voiceState === 'service_not_allowed') && (
+              <button type="button" className="btn btn-secondary" onClick={() => void startListening()}>
                 {t.retryMic}
               </button>
             )}

@@ -106,6 +106,14 @@ npm run db:seed
   ```bash
   npm run dev
   ```
+- **HTTPS / Secure Context for Voice Intake on EC2:**
+  - Browsers require `https://` or `http://localhost` (`window.isSecureContext === true`) for microphone access and Web Speech API. Plain `http://<ec2-ip>:3001` will be blocked by Chrome.
+  - **Immediate demo via SSH tunnel (no domain required):**
+    ```bash
+    ssh -N -L 3001:127.0.0.1:3001 <ec2-user>@<ec2-ip>
+    ```
+    Then open `http://localhost:3001/report` in Chrome.
+  - **Domain + Trusted TLS on EC2:** Point a domain to the EC2 instance and run Caddy with [infra/Caddyfile](infra/Caddyfile) (`RAAHI_DOMAIN=your-domain.example.com caddy run --config infra/Caddyfile`). Express is configured with `app.set('trust proxy', 1)` so `Secure` cookies and same-origin checks work behind TLS-terminating proxies.
 
 ### Synthetic Demo Accounts
 Usernames (passwords configured in `.env.local` / `.env.example`):
