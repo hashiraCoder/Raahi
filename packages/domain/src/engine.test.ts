@@ -201,3 +201,141 @@ test('case consentAt and requestedAt remain separate across reassignment', () =>
   assert.equal(c3.consentAt, tCreate);
   assert.equal(c3.requestedAt, undefined);
 });
+
+test('dynamic matching produces distinct outcomes across group sizes, stepFree, zones, and stock', () => {
+  const now = demo.clock;
+  const multiSites: Site[] = [
+    ...demo.sites.map((s) => ({ ...s, zone: 'KASHMERE_GATE' as const })),
+    {
+      id: 'KG_STAIRS',
+      label: 'Kashmere Gate Stairs Only',
+      zone: 'KASHMERE_GATE',
+      family: true,
+      stepFree: false,
+      accepting: true,
+      capacity: 6,
+      occupied: 2,
+      reserved: 0,
+      reportedAt: '2026-12-19T17:35:00Z',
+      distanceM: 500,
+      version: 1,
+    },
+    {
+      id: 'AV_1',
+      label: 'Anand Vihar 1',
+      zone: 'ANAND_VIHAR',
+      family: true,
+      stepFree: true,
+      accepting: true,
+      capacity: 16,
+      occupied: 10,
+      reserved: 0,
+      reportedAt: '2026-12-19T17:35:00Z',
+      distanceM: 450,
+      version: 1,
+    },
+    {
+      id: 'DWK_1',
+      label: 'Dwarka Paused',
+      zone: 'DWARKA',
+      family: true,
+      stepFree: true,
+      accepting: false,
+      capacity: 12,
+      occupied: 4,
+      reserved: 0,
+      reportedAt: '2026-12-19T17:35:00Z',
+      distanceM: 700,
+      version: 1,
+    },
+    {
+      id: 'ROH_1',
+      label: 'Rohini Adult Only',
+      zone: 'ROHINI',
+      family: false,
+      stepFree: true,
+      accepting: true,
+      capacity: 20,
+      occupied: 10,
+      reserved: 0,
+      reportedAt: '2026-12-19T17:35:00Z',
+      distanceM: 600,
+      version: 1,
+    },
+  ];
+
+  // 1 adult in Kashmere Gate -> A (Arcade) is REQUESTABLE
+  const singleAdult = rankCandidates(
+    { zone: 'KASHMERE_GATE', adults: 1, children: 0, stepFree: false },
+    multiSites,
+    now
+  );
+  assert.equal(singleAdult[0]?.site.id, 'A');
+  assert.equal(singleAdult[0]?.reason, 'REQUESTABLE');
+
+  // 1 adult + 2 children requiring stepFree in Kashmere Gate -> D is REQUESTABLE, KG_STAIRS excluded (ACCESS_REQUIRED)
+  const stepFreeFamily = rankCandidates(
+    { zone: 'KASHMERE_GATE', adults: 1, children: 2, stepFree: true },
+    multiSites,
+    now
+  );
+  assert.equal(stepFreeFamily[0]?.site.id, 'D');
+  assert.equal(stepFreeFamily[0]?.reason, 'REQUESTABLE');
+  assert.equal(stepFreeFamily.find((c) => c.site.id === 'KG_STAIRS')?.reason, 'ACCESS_REQUIRED');
+
+  // 5 adults in Kashmere Gate -> A has 12 free (REQUESTABLE), D has only 3 free (NO_SPACE)
+  const fiveAdults = rankCandidates(
+    { zone: 'KASHMERE_GATE', adults: 5, children: 0, stepFree: false },
+    multiSites,
+    now
+  );
+  assert.equal(fiveAdults[0]?.site.id, 'A');
+  assert.equal(fiveAdults.find((c) => c.site.id === 'D')?.reason, 'NO_SPACE');
+
+  // Large family (2 adults + 15 children = 17) in Kashmere Gate -> NO_SPACE at all sites
+  const largeFamily = rankCandidates(
+    { zone: 'KASHMERE_GATE', adults: 2, children: 15, stepFree: false },
+    multiSites,
+    now
+  );
+  assert.equal(largeFamily.some((c) => c.reason === 'REQUESTABLE'), false);
+
+  // Different supported zone (ANAND_VIHAR) -> AV_1 REQUESTABLE
+  const anandVihar = rankCandidates(
+    { zone: 'ANAND_VIHAR', adults: 2, children: 2, stepFree: true },
+    multiSites,
+    now
+  );
+  assert.equal(anandVihar.length, 1);
+  assert.equal(anandVihar[0]?.site.id, 'AV_1');
+  assert.equal(anandVihar[0]?.reason, 'REQUESTABLE');
+
+  // DWARKA -> paused shelter, no eligible shelter
+  const dwarka = rankCandidates(
+    { zone: 'DWARKA', adults: 1, children: 0, stepFree: false },
+    multiSites,
+    now
+  );
+  assert.equal(dwarka[0]?.reason, 'PAUSED');
+
+  // ROHINI -> family with children excluded by FAMILY_REQUIRED, 5 adults REQUESTABLE
+  const rohiniFamily = rankCandidates(
+    { zone: 'ROHINI', adults: 1, children: 1, stepFree: false },
+    multiSites,
+    now
+  );
+  assert.equal(rohiniFamily[0]?.reason, 'FAMILY_REQUIRED');
+  const rohiniAdults = rankCandidates(
+    { zone: 'ROHINI', adults: 5, children: 0, stepFree: false },
+    multiSites,
+    now
+  );
+  assert.equal(rohiniAdults[0]?.reason, 'REQUESTABLE');
+
+  // Reservation conflict when site version is stale
+  const siteDNow = multiSites.find((s) => s.id === 'D')!;
+  assert.throws(
+    () => reserveSite({ adults: 1, children: 2, stepFree: false }, siteDNow, siteDNow.version - 1, now),
+    (err: unknown) => err instanceof DomainError && err.code === 'STALE_VERSION'
+  );
+});
