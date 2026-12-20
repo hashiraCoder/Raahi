@@ -175,6 +175,10 @@ export function CaseDetailPage({
         siteId: null,
         caseVersion: caseData.version,
         reasons: ['MANUAL_MODE'],
+        provider: 'manual',
+        modelId: null,
+        fallback: true,
+        fallbackReason: 'REQUEST_FAILED',
       });
     } finally {
       setSuggestBusy(false);
@@ -569,11 +573,78 @@ export function CaseDetailPage({
                   </button>
                 </div>
 
-                {suggestion && (
-                  <div className="banner banner-teal">
-                    {suggestion.siteId
-                      ? `Assistant suggests ${siteLabels[suggestion.siteId] ?? `Shelter ${suggestion.siteId}`} (${suggestion.reasons.join(', ')})`
-                      : `Manual mode (${suggestion.reasons.join(', ')})`}
+                {suggestion && suggestion.caseVersion === caseData.version && (
+                  <div
+                    className={`banner ${suggestion.fallback ? 'banner-amber' : 'banner-teal'} stack-xs`}
+                  >
+                    <div className="row-between">
+                      <strong>
+                        {suggestion.siteId
+                          ? `Assistant suggests ${siteLabels[suggestion.siteId] ?? `Shelter ${suggestion.siteId}`} (${suggestion.reasons.join(', ')})`
+                          : suggestion.fallback
+                            ? `Fallback active (${suggestion.fallbackReason ?? suggestion.reasons.join(', ')})`
+                            : `Manual mode (${suggestion.reasons.join(', ')})`}
+                      </strong>
+                      <span className="meta-sm tabular">
+                        {suggestion.provider ?? 'manual'}
+                        {suggestion.modelId ? ` · ${suggestion.modelId}` : ''}
+                        {suggestion.latencyMs !== undefined ? ` · ${suggestion.latencyMs}ms` : ''}
+                        {suggestion.cached ? ' · cached' : ''}
+                      </span>
+                    </div>
+                    {suggestion.explanation && (
+                      <div className="muted" style={{ fontSize: '0.875rem' }}>
+                        {suggestion.explanation}
+                      </div>
+                    )}
+                    <details style={{ fontSize: '0.8125rem' }}>
+                      <summary style={{ cursor: 'pointer', fontWeight: 600 }}>
+                        Agent observability details ({suggestion.toolCalls?.length ?? 0} tool calls ·{' '}
+                        {suggestion.candidatesEvaluated ?? candidates.length} candidates evaluated)
+                      </summary>
+                      <div className="stack-xs" style={{ marginTop: 8 }}>
+                        <div className="tabular">
+                          <strong>Provider:</strong> {suggestion.provider ?? 'manual'} ·{' '}
+                          <strong>Orchestrator:</strong> {suggestion.orchestrator ?? 'deterministic'} ·{' '}
+                          <strong>Model:</strong> {suggestion.modelId ?? 'none'}
+                        </div>
+                        <div className="tabular">
+                          <strong>Evaluated at:</strong>{' '}
+                          {suggestion.evaluatedAt ? `${formatIstTime(suggestion.evaluatedAt)} IST` : '—'} ·{' '}
+                          <strong>Latency:</strong> {suggestion.latencyMs ?? 0} ms ·{' '}
+                          <strong>Candidates:</strong>{' '}
+                          {suggestion.candidatesEvaluated ?? candidates.length} ·{' '}
+                          <strong>Fallback:</strong>{' '}
+                          {suggestion.fallback
+                            ? `Yes (${suggestion.fallbackReason ?? 'UNKNOWN'})`
+                            : 'No'}
+                        </div>
+                        {suggestion.toolCalls && suggestion.toolCalls.length > 0 && (
+                          <div>
+                            <strong>Tool calls executed:</strong>
+                            <ul style={{ margin: '4px 0 0 18px', padding: 0 }}>
+                              {suggestion.toolCalls.map((tc, i) => (
+                                <li key={`${tc.toolName}-${i}`} className="tabular">
+                                  <code>{tc.toolName}()</code> ({tc.durationMs}ms) — {tc.summary}
+                                </li>
+                              ))}
+                            </ul>
+                          </div>
+                        )}
+                        {suggestion.exclusions && suggestion.exclusions.length > 0 && (
+                          <div>
+                            <strong>Excluded / unverified shelters:</strong>
+                            <ul style={{ margin: '4px 0 0 18px', padding: 0 }}>
+                              {suggestion.exclusions.map((ex) => (
+                                <li key={ex.siteId}>
+                                  {ex.label}: {reasonLabel(ex.reason)} ({ex.reason})
+                                </li>
+                              ))}
+                            </ul>
+                          </div>
+                        )}
+                      </div>
+                    </details>
                   </div>
                 )}
 
